@@ -4,6 +4,8 @@ import {
   ChevronRight,
   Download,
   ImagePlus,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
@@ -243,6 +245,41 @@ export default function App() {
     []
   );
 
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const handleToggleFullscreen = useCallback(() => {
+    setIsFullscreen((prev) => {
+      const next = !prev;
+      if (next) {
+        document.documentElement.requestFullscreen?.().catch(() => {
+          // Iframe/mobile browsers may block native fullscreen; UI-free view still works
+        });
+      } else if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+      }
+    };
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+    };
+  }, []);
+
   useEffect(() => {
     return () => {
       if (customUrlRef.current) {
@@ -286,58 +323,85 @@ export default function App() {
         onStoryComplete={handleStoryComplete}
       />
 
-      {/* Minimal floating top header */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-6 bg-gradient-to-b from-[#050505]/80 via-[#050505]/30 to-transparent px-5 py-4 sm:px-8 sm:py-5">
-        <span className="font-display text-2xl font-medium italic tracking-[0.01em] text-[#fbf8f6] whitespace-nowrap shrink-0">
-          Mi Vida
-        </span>
+      {/* Minimal floating top header (hides all other buttons in full screen) */}
+      {isFullscreen ? (
+        <button
+          type="button"
+          onClick={handleToggleFullscreen}
+          aria-label="Exit full screen"
+          className="fixed top-4 right-4 z-30 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#fbf8f6]/16 bg-[#0d0a0c]/55 px-3 py-1.5 text-xs font-medium text-[#fbf8f6]/82 backdrop-blur-md transition-opacity hover:border-[#f29b9f]/55 hover:bg-[#0d0a0c]/80 hover:text-[#fbf8f6] opacity-75 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0"
+        >
+          <Minimize2 className="h-3.5 w-3.5 text-[#f29b9f]" aria-hidden="true" />
+          <span>Exit</span>
+        </button>
+      ) : (
+        <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-[#050505]/80 via-[#050505]/30 to-transparent px-3.5 py-4 sm:gap-6 sm:px-8 sm:py-5">
+          <span className="font-display text-2xl font-medium italic tracking-[0.01em] text-[#fbf8f6] whitespace-nowrap shrink-0">
+            Mi Vida
+          </span>
 
-        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleToggleMusic}
-            aria-label={musicPlaying && !musicMuted ? 'Mute music' : 'Play music'}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#fbf8f6]/14 bg-[#0d0a0c]/65 px-3.5 py-2 text-xs font-medium text-[#fbf8f6]/92 backdrop-blur-md transition-colors hover:border-[#f29b9f]/55 hover:bg-[#f29b9f]/14 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0"
-          >
-            {musicPlaying && !musicMuted ? (
-              <Volume2 className="h-3.5 w-3.5 text-[#f29b9f]" aria-hidden="true" />
-            ) : (
-              <VolumeX className="h-3.5 w-3.5 text-[#fbf8f6]/70" aria-hidden="true" />
-            )}
-            <span>
-              {musicPlaying && !musicMuted ? 'Sound On' : musicMuted ? 'Muted' : 'Play Music'}
-            </span>
-          </button>
+          <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleMusic}
+              aria-label={musicPlaying && !musicMuted ? 'Mute music' : 'Play music'}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#fbf8f6]/14 bg-[#0d0a0c]/65 px-3 py-2 text-xs font-medium text-[#fbf8f6]/92 backdrop-blur-md transition-colors hover:border-[#f29b9f]/55 hover:bg-[#f29b9f]/14 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 sm:gap-2 sm:px-3.5"
+            >
+              {musicPlaying && !musicMuted ? (
+                <Volume2 className="h-3.5 w-3.5 text-[#f29b9f]" aria-hidden="true" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5 text-[#fbf8f6]/70" aria-hidden="true" />
+              )}
+              <span>
+                {musicPlaying && !musicMuted ? 'Sound On' : musicMuted ? 'Muted' : 'Play Music'}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleReplay}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#fbf8f6]/14 bg-[#0d0a0c]/65 px-3.5 py-2 text-xs font-medium text-[#fbf8f6]/92 backdrop-blur-md transition-colors hover:border-[#f29b9f]/55 hover:bg-[#f29b9f]/14 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0"
-          >
-            <RotateCcw className="h-3.5 w-3.5 text-[#fbf8f6]/85" aria-hidden="true" />
-            <span>Replay</span>
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              onClick={handleReplay}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#fbf8f6]/14 bg-[#0d0a0c]/65 px-3 py-2 text-xs font-medium text-[#fbf8f6]/92 backdrop-blur-md transition-colors hover:border-[#f29b9f]/55 hover:bg-[#f29b9f]/14 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 sm:gap-2 sm:px-3.5"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-[#fbf8f6]/85" aria-hidden="true" />
+              <span>Replay</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              aria-label="Enter full screen"
+              title="Full screen"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#fbf8f6]/14 bg-[#0d0a0c]/65 px-2.5 py-2 text-xs font-medium text-[#fbf8f6]/92 backdrop-blur-md transition-colors hover:border-[#f29b9f]/55 hover:bg-[#f29b9f]/14 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 sm:px-3.5"
+            >
+              <Maximize2 className="h-3.5 w-3.5 text-[#fbf8f6]/85" aria-hidden="true" />
+              <span className="hidden sm:inline">Full Screen</span>
+            </button>
+          </div>
+        </header>
+      )}
 
       {/* Bottom floating reel caption + single-line control dock */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2.5 bg-gradient-to-t from-[#050505]/92 via-[#050505]/50 to-transparent px-4 pt-12 pb-4 sm:gap-3 sm:px-6 sm:pb-5">
+      <div
+        className={`pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2.5 bg-gradient-to-t from-[#050505]/92 via-[#050505]/50 to-transparent px-4 pt-12 sm:gap-3 sm:px-6 ${
+          isFullscreen ? 'pb-6 sm:pb-8' : 'pb-4 sm:pb-5'
+        }`}
+      >
         {/* Always-visible stylish signature above the quotes */}
-        <div className="flex items-center justify-center gap-3 drop-shadow-[0_2px_14px_rgba(0,0,0,0.95)]">
+        <div className="flex max-w-full items-center justify-center gap-2 sm:gap-3">
           <span
-            className="h-px w-7 bg-gradient-to-r from-transparent to-[#f29b9f]/60 sm:w-12"
+            className="h-px w-5 shrink-0 bg-gradient-to-r from-transparent to-[#f29b9f]/70 sm:w-12"
             aria-hidden="true"
           />
-          <p className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="font-display text-base italic font-medium tracking-[0.05em] text-[#fbf8f6]/88 sm:text-lg">
+          <p className="flex flex-wrap items-baseline justify-center gap-x-1.5 gap-y-0.5 text-center [text-shadow:0_2px_12px_rgba(0,0,0,0.95)]">
+            <span className="font-display text-base italic font-medium tracking-[0.04em] text-[#fbf8f6]/92 sm:text-lg whitespace-nowrap">
               Your Person:
             </span>
-            <span className="bg-gradient-to-r from-[#f7d06b] via-[#f29b9f] to-[#ff9d7e] bg-clip-text text-sm font-semibold tracking-[0.09em] text-transparent drop-shadow-[0_0_16px_rgba(242,155,159,0.55)] sm:text-base">
+            <span className="inline-block font-sans text-sm font-semibold tracking-[0.08em] text-[#f6b89e] [text-shadow:0_0_14px_rgba(242,155,159,0.7),0_1px_10px_rgba(0,0,0,0.95)] sm:text-base whitespace-nowrap">
               卩sч匚hoti匚
             </span>
           </p>
           <span
-            className="h-px w-7 bg-gradient-to-l from-transparent to-[#f29b9f]/60 sm:w-12"
+            className="h-px w-5 shrink-0 bg-gradient-to-l from-transparent to-[#f29b9f]/70 sm:w-12"
             aria-hidden="true"
           />
         </div>
@@ -348,7 +412,7 @@ export default function App() {
           style={{ opacity: captionOpacity }}
           aria-live="polite"
         >
-          {storyComplete && (
+          {storyComplete && !isFullscreen && (
             <button
               type="button"
               onClick={() =>
@@ -372,7 +436,7 @@ export default function App() {
             <span className="text-[#f29b9f]">{displayedAccent}</span>
           </p>
 
-          {storyComplete && (
+          {storyComplete && !isFullscreen && (
             <button
               type="button"
               onClick={() =>
@@ -387,13 +451,14 @@ export default function App() {
         </div>
 
         {/* Quiet poetic whisper line in explore mode */}
-        {storyComplete && (
+        {storyComplete && !isFullscreen && (
           <p className="max-w-lg text-center text-xs tracking-[0.01em] text-[#fbf8f6]/60">
             Move cursor to shine color through the letters · scroll to zoom
           </p>
         )}
 
         {/* Single-line minimal bottom control bar */}
+        {!isFullscreen && (
         <nav
           aria-label="Portrait controls"
           className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-[#fbf8f6]/12 bg-[#0d0a0c]/82 p-1.5 backdrop-blur-md no-scrollbar"
@@ -511,6 +576,7 @@ export default function App() {
             <span>{savedNotice ? 'Saved' : 'Save'}</span>
           </button>
         </nav>
+        )}
       </div>
     </div>
   );
