@@ -9,6 +9,8 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Square,
+  Video,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -27,6 +29,11 @@ import {
   type ColorRevealMode,
   type TextLayerMode,
 } from './loveContent';
+import {
+  startReelVideoRecording,
+  type ReelRecorderHandle,
+  type VideoOverlayState,
+} from './videoRecorder';
 
 type MusicTrackKey = TextLayerMode | ColorRevealMode;
 
@@ -58,6 +65,19 @@ export default function App() {
   const [savedNotice, setSavedNotice] = useState(false);
   const [musicPlaying, setMusicPlaying] = useState(false);
   const [musicMuted, setMusicMuted] = useState(false);
+  const [videoStatus, setVideoStatus] = useState<
+    'idle' | 'preparing' | 'recording' | 'saving' | 'saved'
+  >('idle');
+  const [videoElapsedSec, setVideoElapsedSec] = useState(0);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const recorderRef = useRef<ReelRecorderHandle | null>(null);
+  const videoOverlayRef = useRef<VideoOverlayState>({
+    lead: '',
+    accent: '',
+    captionOpacity: 0,
+    signatureOpacity: 0,
+    elapsedSec: 0,
+  });
 
   const activeTrackSrc =
     activeMusicKey === 'spotlight'
@@ -98,6 +118,11 @@ export default function App() {
   const handleStoryComplete = useCallback(() => {
     setStoryComplete(true);
     setIsPlaying(false);
+    if (recorderRef.current) {
+      setVideoStatus('saving');
+      recorderRef.current.stop();
+      recorderRef.current = null;
+    }
   }, []);
 
   // Try starting background music immediately; if browser blocks autoplay, unlock on first tap/click
@@ -225,11 +250,116 @@ export default function App() {
         ? 1
         : 0;
 
+  // Keep latest overlay state synced for the real-time video compositor
+  videoOverlayRef.current = {
+    lead: displayedLead,
+    accent: displayedAccent,
+    captionOpacity,
+    signatureOpacity: showSignature ? 1 : 0,
+    elapsedSec: storyElapsedSec,
+  };
+
   const handleSave = useCallback(() => {
     stageRef.current?.exportImage(displayedLead, displayedAccent);
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 1800);
   }, [displayedLead, displayedAccent]);
+
+  const resumeLiveAudioAfterExport = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio && !userMutedRef.current) {
+      audio
+        .play()
+        .then(() => setMusicPlaying(true))
+        .catch(() => setMusicPlaying(false));
+    }
+  }, []);
+
+  const handleToggleVideoExport = useCallback(async () => {
+    setVideoError(null);
+
+    // If currently recording, stop early and still save the video
+    if (recorderRef.current) {
+      setVideoStatus('saving');
+      const handle = recorderRef.current;
+      recorderRef.current = null;
+      handle.stop();
+      return;
+    }
+
+    if (videoStatus === 'preparing' || videoStatus === 'saving') return;
+
+    const sourceCanvas = stageRef.current?.getCanvasElement();
+    if (!sourceCanvas) {
+      setVideoError('Portrait canvas is not ready yet.');
+      return;
+    }
+
+    setVideoStatus('preparing');
+    setVideoElapsedSec(0);
+
+    // Pause live <audio> while recording to prevent double playback/echo
+    const liveAudio = audioRef.current;
+    if (liveAudio) {
+      liveAudio.pause();
+    }
+
+    try {
+      // Restart reel cleanly from 0s before starting capture
+      setStoryComplete(false);
+      setStoryProgress(0);
+      setIsPlaying(true);
+      stageRef.current?.replay();
+
+      const handle = await startReelVideoRecording({
+        sourceCanvas,
+        audioSrc: activeTrackSrc,
+        filenameBase: `mi-vida-${textMode}`,
+        hearLiveAudio: !userMutedRef.current,
+        getOverlayState: () => videoOverlayRef.current,
+        onProgress: (sec) => setVideoElapsedSec(sec),
+        onComplete: () => {
+          recorderRef.current = null;
+          setVideoStatus('saved');
+          resumeLiveAudioAfterExport();
+          window.setTimeout(() => setVideoStatus('idle'), 2200);
+        },
+        onError: (msg) => {
+          recorderRef.current = null;
+          setVideoStatus('idle');
+          setVideoError(msg);
+          resumeLiveAudioAfterExport();
+          window.setTimeout(() => setVideoError(null), 4500);
+        },
+      });
+
+      // Reset reel clock right at capture start so audio and video stay tightly synced
+      setStoryComplete(false);
+      setStoryProgress(0);
+      setIsPlaying(true);
+      stageRef.current?.replay();
+
+      recorderRef.current = handle;
+      setVideoStatus('recording');
+    } catch (err) {
+      recorderRef.current = null;
+      setVideoStatus('idle');
+      setVideoError(
+        err instanceof Error ? err.message : 'Unable to save video.'
+      );
+      resumeLiveAudioAfterExport();
+      window.setTimeout(() => setVideoError(null), 4500);
+    }
+  }, [activeTrackSrc, resumeLiveAudioAfterExport, textMode, videoStatus]);
+
+  useEffect(() => {
+    return () => {
+      if (recorderRef.current) {
+        recorderRef.current.cancel();
+        recorderRef.current = null;
+      }
+    };
+  }, []);
 
   const handleFileChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -641,7 +771,46 @@ export default function App() {
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{savedNotice ? 'Saved' : 'Save'}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={handleToggleVideoExport}
+            aria-label={
+              videoStatus === 'recording'
+                ? 'Stop and save video with audio'
+                : 'Save reel as video with audio'
+            }
+            disabled={videoStatus === 'preparing' || videoStatus === 'saving'}
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 disabled:opacity-60 ${
+              videoStatus === 'recording'
+                ? 'bg-[#c84b3e]/35 text-[#fbf8f6] hover:bg-[#c84b3e]/50'
+                : 'text-[#fbf8f6]/85 hover:bg-[#fbf8f6]/10 hover:text-[#fbf8f6]'
+            }`}
+          >
+            {videoStatus === 'recording' ? (
+              <Square className="h-3.5 w-3.5 fill-[#ff8f85] text-[#ff8f85]" aria-hidden="true" />
+            ) : (
+              <Video className="h-3.5 w-3.5 text-[#f29b9f]" aria-hidden="true" />
+            )}
+            <span>
+              {videoStatus === 'preparing'
+                ? 'Starting...'
+                : videoStatus === 'recording'
+                  ? `Stop ${videoElapsedSec}s`
+                  : videoStatus === 'saving'
+                    ? 'Saving...'
+                    : videoStatus === 'saved'
+                      ? 'Video Saved'
+                      : 'Video'}
+            </span>
+          </button>
         </nav>
+        )}
+
+        {videoError && (
+          <p className="text-center text-xs text-[#f6b89e]" role="status">
+            {videoError}
+          </p>
         )}
       </div>
     </div>
