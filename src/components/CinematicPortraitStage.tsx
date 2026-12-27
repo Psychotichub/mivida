@@ -12,6 +12,7 @@ import {
   buildSwirlParticles,
   exportCinematicPortraitPNG,
   renderLivingTextAtmosphere,
+  renderPhotoHearts,
   renderPortraitWithSpotlight,
   renderSwirlIntro,
   type AmbientWhisper,
@@ -85,6 +86,8 @@ export const CinematicPortraitStage = forwardRef<
   const swirlRef = useRef<SwirlPhraseParticle[]>([]);
   const whispersRef = useRef<AmbientWhisper[]>(buildAmbientWhispers(textMode));
   const postReelTimeRef = useRef<number>(0);
+  const ambientClockRef = useRef<number>(0);
+  const photoHeartsFadeRef = useRef<number>(0);
   const viewSizeRef = useRef<{ w: number; h: number; dpr: number }>({
     w: 1280,
     h: 720,
@@ -233,6 +236,13 @@ export const CinematicPortraitStage = forwardRef<
         imgRef.current = cached;
         layersRef.current = buildMaskedPortraitLayers(cached, textMode);
         swirlRef.current = buildSwirlParticles(cached, textMode);
+        storyTimeRef.current = 0;
+        postReelTimeRef.current = 0;
+        storyFinishedRef.current = false;
+        camRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+        targetCamRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+        spotRef.current.alpha = 0;
+        lastFrameRef.current = performance.now();
         setLoadState('ready');
       }
       return;
@@ -252,6 +262,13 @@ export const CinematicPortraitStage = forwardRef<
         imgRef.current = img;
         layersRef.current = buildMaskedPortraitLayers(img, textMode);
         swirlRef.current = buildSwirlParticles(img, textMode);
+        storyTimeRef.current = 0;
+        postReelTimeRef.current = 0;
+        storyFinishedRef.current = false;
+        camRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+        targetCamRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+        spotRef.current.alpha = 0;
+        lastFrameRef.current = performance.now();
         setLoadState('ready');
       }
     };
@@ -546,11 +563,12 @@ export const CinematicPortraitStage = forwardRef<
               portDrawX,
               portDrawY,
               portDrawW,
-              portDrawH
+              portDrawH,
+              textModeRef.current
             );
           }
 
-          // Render full-screen pixel-attached swirling love letters converging into the portrait
+          // Render each button's unique intro animation converging into its portrait
           if (t < SWIRL_INTRO_DURATION) {
             renderSwirlIntro(
               ctx,
@@ -563,7 +581,26 @@ export const CinematicPortraitStage = forwardRef<
               portDrawX,
               portDrawY,
               portDrawW,
-              portDrawH
+              portDrawH,
+              textModeRef.current
+            );
+          }
+
+          // Smoothly fade in a few delicate floating hearts when Photo mode is selected
+          ambientClockRef.current += dt;
+          const targetHeartFade = colorModeRef.current === 'photo' ? 1 : 0;
+          photoHeartsFadeRef.current = lerp(
+            photoHeartsFadeRef.current,
+            targetHeartFade,
+            Math.min(1, dt * 3.5)
+          );
+          if (photoHeartsFadeRef.current > 0.01) {
+            renderPhotoHearts(
+              ctx,
+              ambientClockRef.current,
+              photoHeartsFadeRef.current,
+              w,
+              h
             );
           }
 

@@ -354,23 +354,62 @@ export function buildSwirlParticles(
       const endG = clampByte(lum * 255 * 0.99);
       const endB = clampByte(lum * 255 * 0.97);
 
-      // Full-viewport edge-to-edge starting distribution
-      const startVx = -0.05 + ((col + (r1 - 0.5) * 1.8) / cols) * 1.1;
-      const startVy = -0.05 + ((row + (r2 - 0.5) * 2.0) / rows) * 1.1;
-
       const distFromFace = Math.hypot(targetNx - 0.56, (targetNy - 0.4) * 0.85);
-      // Staggered organic wave so outer letters glide inward first and her face locks in last
-      const delay = 0.28 + (1 - Math.min(1, distFromFace * 1.3)) * 0.9 + r3 * 0.85;
-      const duration = 2.5 + r4 * 0.8;
+      let startVx: number;
+      let startVy: number;
+      let delay: number;
+      let duration: number;
+      let swirlAngle: number;
+      let swirlRadius: number;
+      let turns: number;
+      let startRot: number;
+      let startSize: number;
 
-      const arm = idx % 3;
-      const swirlAngle =
-        (arm * Math.PI * 2) / 3 + distFromFace * 3.8 + (r2 - 0.5) * 1.2;
-      const swirlRadius = 0.08 + r1 * 0.24;
-      const turns = 0.42 + r3 * 0.48;
-      const startRot = (r4 - 0.5) * 0.42;
+      if (textMode === 'languages') {
+        // Vertical waterfall cascade: staggered silk columns streaming down from above
+        const colWave = Math.sin((col / cols) * Math.PI * 2.2) * 0.5 + 0.5;
+        startVx = -0.02 + ((col + (r1 - 0.5) * 0.35) / cols) * 1.04;
+        startVy = -0.22 - ((rows - row) / rows) * 0.85 - r2 * 0.38;
+        delay = 0.08 + colWave * 0.72 + ((rows - row) / rows) * 0.92 + r3 * 0.35;
+        duration = 2.05 + r4 * 0.65;
+        swirlAngle = (col / cols) * Math.PI * 4 + r2 * 0.8;
+        swirlRadius = 0.03 + r1 * 0.045;
+        turns = 0;
+        startRot = 0; // Crisp upright rain streams
+        startSize = 14 + Math.round(r2 * 10);
+      } else if (textMode === 'quotes') {
+        // Horizontal love-letter weave: alternating left/right lines writing themselves top-to-bottom
+        const fromLeft = row % 2 === 0;
+        startVx = fromLeft
+          ? -0.28 - (1 - targetNx) * 0.55 - r1 * 0.25
+          : 1.28 + targetNx * 0.55 + r1 * 0.25;
+        startVy = Math.max(
+          -0.04,
+          Math.min(1.04, targetNy + (r2 - 0.5) * 0.08)
+        );
+        // Write gently from top line down to bottom line like a handwritten page
+        delay = 0.14 + targetNy * 1.45 + Math.abs(targetNx - 0.5) * 0.35 + r3 * 0.32;
+        duration = 2.0 + r4 * 0.55;
+        swirlAngle = fromLeft ? 0 : Math.PI;
+        swirlRadius = 0.035 + r2 * 0.045;
+        turns = 0.15;
+        startRot = (fromLeft ? -0.11 : 0.11) * (0.6 + r4 * 0.8);
+        startSize = 15 + Math.round(r2 * 11);
+      } else {
+        // Mi Vida classic: full-viewport edge-to-edge cosmic spiral ocean
+        startVx = -0.05 + ((col + (r1 - 0.5) * 1.8) / cols) * 1.1;
+        startVy = -0.05 + ((row + (r2 - 0.5) * 2.0) / rows) * 1.1;
+        delay = 0.28 + (1 - Math.min(1, distFromFace * 1.3)) * 0.9 + r3 * 0.85;
+        duration = 2.5 + r4 * 0.8;
+        const arm = idx % 3;
+        swirlAngle =
+          (arm * Math.PI * 2) / 3 + distFromFace * 3.8 + (r2 - 0.5) * 1.2;
+        swirlRadius = 0.08 + r1 * 0.24;
+        turns = 0.42 + r3 * 0.48;
+        startRot = (r4 - 0.5) * 0.42;
+        startSize = 16 + Math.round(r2 * 14);
+      }
 
-      const startSize = 16 + Math.round(r2 * 14);
       const endSize = 10.0 + lum * 2.2;
 
       particles.push({
@@ -425,26 +464,63 @@ export function renderSwirlIntro(
   portDrawX: number,
   portDrawY: number,
   portDrawW: number,
-  portDrawH: number
+  portDrawH: number,
+  textMode: TextLayerMode = 'mivida'
 ): void {
   const minDim = Math.min(viewW, viewH);
 
-  // Soft warm ambient halo breathing behind the opening letter ocean
-  const haloFade = Math.max(0, 1 - elapsed / (totalIntroDuration * 0.78));
+  // Soft ambient backdrop tuned uniquely to each button's animation style
+  const haloFade = Math.max(0, 1 - elapsed / (totalIntroDuration * 0.82));
   if (haloFade > 0.01) {
-    const grad = ctx.createRadialGradient(
-      viewW * 0.5,
-      viewH * 0.48,
-      0,
-      viewW * 0.5,
-      viewH * 0.48,
-      minDim * 0.62
-    );
-    grad.addColorStop(0, `rgba(242, 143, 163, ${(0.17 * haloFade).toFixed(3)})`);
-    grad.addColorStop(0.55, `rgba(247, 208, 107, ${(0.065 * haloFade).toFixed(3)})`);
-    grad.addColorStop(1, 'rgba(5, 5, 5, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, viewW, viewH);
+    if (textMode === 'languages') {
+      // Shimmering vertical aurora curtains for the global waterfall rain
+      const aurora = ctx.createLinearGradient(0, 0, viewW, viewH);
+      aurora.addColorStop(0, `rgba(182, 160, 245, ${(0.14 * haloFade).toFixed(3)})`);
+      aurora.addColorStop(0.5, `rgba(247, 208, 107, ${(0.09 * haloFade).toFixed(3)})`);
+      aurora.addColorStop(1, `rgba(242, 143, 163, ${(0.12 * haloFade).toFixed(3)})`);
+      ctx.fillStyle = aurora;
+      ctx.fillRect(0, 0, viewW, viewH);
+    } else if (textMode === 'quotes') {
+      // Warm blush heartbeat ring pulsing softly outward from her face
+      const ringProgress = Math.min(1, elapsed / (totalIntroDuration * 0.88));
+      const ringRadius = minDim * (0.08 + ringProgress * 0.62);
+      const grad = ctx.createRadialGradient(
+        viewW * 0.54,
+        viewH * 0.44,
+        Math.max(0, ringRadius * 0.2),
+        viewW * 0.54,
+        viewH * 0.44,
+        ringRadius
+      );
+      grad.addColorStop(0, `rgba(255, 196, 178, ${(0.18 * haloFade).toFixed(3)})`);
+      grad.addColorStop(0.65, `rgba(242, 155, 159, ${(0.11 * haloFade).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(5, 5, 5, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      // Delicate glowing line-guide sweeping down like a handwritten letter
+      const lineY = portDrawY + smootherstep(Math.min(1, elapsed / 4.2)) * portDrawH;
+      const lineGrad = ctx.createLinearGradient(portDrawX, 0, portDrawX + portDrawW, 0);
+      lineGrad.addColorStop(0, 'rgba(242, 155, 159, 0)');
+      lineGrad.addColorStop(0.5, `rgba(247, 208, 107, ${(0.22 * haloFade).toFixed(3)})`);
+      lineGrad.addColorStop(1, 'rgba(242, 155, 159, 0)');
+      ctx.fillStyle = lineGrad;
+      ctx.fillRect(portDrawX, lineY - 1.5, portDrawW, 3);
+    } else {
+      const grad = ctx.createRadialGradient(
+        viewW * 0.5,
+        viewH * 0.48,
+        0,
+        viewW * 0.5,
+        viewH * 0.48,
+        minDim * 0.62
+      );
+      grad.addColorStop(0, `rgba(242, 143, 163, ${(0.17 * haloFade).toFixed(3)})`);
+      grad.addColorStop(0.55, `rgba(247, 208, 107, ${(0.065 * haloFade).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(5, 5, 5, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, viewW, viewH);
+    }
   }
 
   // Smooth C2 handoff fade as razor-sharp masked layer underneath locks in
@@ -456,7 +532,7 @@ export function renderSwirlIntro(
   const handoffFade = smootherstep(handoffRaw);
   if (handoffFade <= 0.004) return;
 
-  const enterAlpha = smootherstep(Math.min(1, elapsed / 0.85));
+  const enterAlpha = smootherstep(Math.min(1, elapsed / 0.75));
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -482,22 +558,46 @@ export function renderSwirlIntro(
       const ePos = smootherstep(rawT);
       const remain = 1 - ePos;
 
-      // Continuous ocean drift that smoothly damps to zero as letter approaches target pixel
-      const driftAmp = remain * remain * p.swirlRadius * minDim * 0.16;
-      const driftPhase = elapsed * 0.78 + p.swirlAngle;
-      const sx = p.startVx * viewW + Math.sin(driftPhase) * driftAmp;
-      const sy = p.startVy * viewH + Math.cos(driftPhase * 0.86) * driftAmp * 0.85;
-
       const tx = portDrawX + p.targetNx * portDrawW;
       const ty = portDrawY + p.targetNy * portDrawH;
 
-      // Silky sinusoidal spiral curve — zero kink at any point on the trajectory
-      const swirlBell = Math.sin(ePos * Math.PI);
-      const swirlAmp = swirlBell * swirlBell * p.swirlRadius * minDim * 0.42;
-      const arcAngle = p.swirlAngle + ePos * Math.PI * 2 * p.turns;
+      let x: number;
+      let y: number;
 
-      const x = sx + (tx - sx) * ePos + Math.cos(arcAngle) * swirlAmp;
-      const y = sy + (ty - sy) * ePos + Math.sin(arcAngle) * swirlAmp * 0.74;
+      if (textMode === 'languages') {
+        // Shimmering vertical rain falling smoothly with gentle silk sway
+        const sx = p.startVx * viewW;
+        const sy = p.startVy * viewH + Math.min(elapsed, p.delay) * viewH * 0.14;
+        const swayBell = Math.sin(ePos * Math.PI);
+        const sway =
+          Math.sin(elapsed * 2.1 + p.swirlAngle) *
+          p.swirlRadius *
+          minDim *
+          0.42 *
+          swayBell;
+        x = sx + (tx - sx) * ePos + sway;
+        y = sy + (ty - sy) * ePos;
+      } else if (textMode === 'quotes') {
+        // Alternating left/right love-letter lines sweeping horizontally across the canvas
+        const sx = p.startVx * viewW;
+        const sy = p.startVy * viewH;
+        const lift = Math.sin(ePos * Math.PI) * Math.sin(p.swirlAngle + p.targetNy * 6) * 20;
+        // Fast crisp horizontal glide that cushions smoothly onto its exact slot
+        const xEase = 1 - Math.pow(1 - rawT, 3.2);
+        x = sx + (tx - sx) * xEase;
+        y = sy + (ty - sy) * ePos + lift;
+      } else {
+        // Mi Vida classic: sinusoidal 3-arm spiral vortex
+        const driftAmp = remain * remain * p.swirlRadius * minDim * 0.16;
+        const driftPhase = elapsed * 0.78 + p.swirlAngle;
+        const sx = p.startVx * viewW + Math.sin(driftPhase) * driftAmp;
+        const sy = p.startVy * viewH + Math.cos(driftPhase * 0.86) * driftAmp * 0.85;
+        const swirlBell = Math.sin(ePos * Math.PI);
+        const swirlAmp = swirlBell * swirlBell * p.swirlRadius * minDim * 0.42;
+        const arcAngle = p.swirlAngle + ePos * Math.PI * 2 * p.turns;
+        x = sx + (tx - sx) * ePos + Math.cos(arcAngle) * swirlAmp;
+        y = sy + (ty - sy) * ePos + Math.sin(arcAngle) * swirlAmp * 0.74;
+      }
 
       // Smooth color transition from vibrant phrase tint -> exact sampled portrait pixel shade
       const colorMix = ePos;
@@ -513,7 +613,7 @@ export function renderSwirlIntro(
       const alpha =
         enterAlpha *
         handoffFade *
-        (0.78 * remain + settledAlpha * ePos);
+        (0.84 * remain + settledAlpha * ePos);
 
       if (alpha <= 0.02) continue;
 
@@ -863,17 +963,10 @@ export function renderLivingTextAtmosphere(
   portDrawX: number,
   portDrawY: number,
   portDrawW: number,
-  portDrawH: number
+  portDrawH: number,
+  textMode: TextLayerMode = 'mivida'
 ): void {
   if (fadeIn <= 0.005) return;
-
-  // 1. Soft diagonal warm light-wave sweeping slowly across the portrait typography
-  const sweepProgress = (ambientTime * 0.14) % 1.45; // gentle ~10s period with brief rest
-  const sweepPos = -0.25 + sweepProgress;
-  const bandX0 = portDrawX + (sweepPos - 0.18) * portDrawW;
-  const bandX1 = portDrawX + (sweepPos + 0.18) * portDrawW;
-  const bandY0 = portDrawY + (sweepPos - 0.18) * portDrawH;
-  const bandY1 = portDrawY + (sweepPos + 0.18) * portDrawH;
 
   ctx.save();
   ctx.beginPath();
@@ -881,19 +974,55 @@ export function renderLivingTextAtmosphere(
   ctx.clip();
 
   ctx.globalCompositeOperation = 'lighter';
-  const shimmer = ctx.createLinearGradient(bandX0, bandY0, bandX1, bandY1);
-  shimmer.addColorStop(0, 'rgba(255, 240, 232, 0)');
-  shimmer.addColorStop(
-    0.45,
-    `rgba(242, 155, 159, ${(0.075 * fadeIn).toFixed(3)})`
-  );
-  shimmer.addColorStop(
-    0.55,
-    `rgba(255, 245, 238, ${(0.09 * fadeIn).toFixed(3)})`
-  );
-  shimmer.addColorStop(1, 'rgba(255, 240, 232, 0)');
-  ctx.fillStyle = shimmer;
-  ctx.fillRect(portDrawX, portDrawY, portDrawW, portDrawH);
+
+  if (textMode === 'languages') {
+    // Horizontal silk-wave sheen sweeping cleanly left -> right across the languages portrait
+    const sweepProgress = (ambientTime * 0.16) % 1.45;
+    const sweepPos = -0.22 + sweepProgress;
+    const x0 = portDrawX + (sweepPos - 0.16) * portDrawW;
+    const x1 = portDrawX + (sweepPos + 0.16) * portDrawW;
+    const shimmer = ctx.createLinearGradient(x0, portDrawY, x1, portDrawY);
+    shimmer.addColorStop(0, 'rgba(203, 176, 248, 0)');
+    shimmer.addColorStop(0.45, `rgba(203, 176, 248, ${(0.08 * fadeIn).toFixed(3)})`);
+    shimmer.addColorStop(0.55, `rgba(247, 208, 107, ${(0.095 * fadeIn).toFixed(3)})`);
+    shimmer.addColorStop(1, 'rgba(247, 208, 107, 0)');
+    ctx.fillStyle = shimmer;
+    ctx.fillRect(portDrawX, portDrawY, portDrawW, portDrawH);
+  } else if (textMode === 'quotes') {
+    // Soft radial candlelit heartbeat halo pulsing outward from her face
+    const pulse = (ambientTime * 0.24) % 1;
+    const radius = Math.max(portDrawW, portDrawH) * (0.08 + pulse * 0.68);
+    const haloAlpha = Math.sin(pulse * Math.PI) * 0.12 * fadeIn;
+    const cx = portDrawX + portDrawW * 0.6;
+    const cy = portDrawY + portDrawH * 0.42;
+    const halo = ctx.createRadialGradient(cx, cy, Math.max(0, radius * 0.55), cx, cy, radius);
+    halo.addColorStop(0, 'rgba(242, 155, 159, 0)');
+    halo.addColorStop(0.7, `rgba(242, 155, 159, ${haloAlpha.toFixed(3)})`);
+    halo.addColorStop(1, 'rgba(255, 224, 196, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(portDrawX, portDrawY, portDrawW, portDrawH);
+  } else {
+    // Mi Vida classic: soft diagonal warm light-wave
+    const sweepProgress = (ambientTime * 0.14) % 1.45;
+    const sweepPos = -0.25 + sweepProgress;
+    const bandX0 = portDrawX + (sweepPos - 0.18) * portDrawW;
+    const bandX1 = portDrawX + (sweepPos + 0.18) * portDrawW;
+    const bandY0 = portDrawY + (sweepPos - 0.18) * portDrawH;
+    const bandY1 = portDrawY + (sweepPos + 0.18) * portDrawH;
+    const shimmer = ctx.createLinearGradient(bandX0, bandY0, bandX1, bandY1);
+    shimmer.addColorStop(0, 'rgba(255, 240, 232, 0)');
+    shimmer.addColorStop(
+      0.45,
+      `rgba(242, 155, 159, ${(0.075 * fadeIn).toFixed(3)})`
+    );
+    shimmer.addColorStop(
+      0.55,
+      `rgba(255, 245, 238, ${(0.09 * fadeIn).toFixed(3)})`
+    );
+    shimmer.addColorStop(1, 'rgba(255, 240, 232, 0)');
+    ctx.fillStyle = shimmer;
+    ctx.fillRect(portDrawX, portDrawY, portDrawW, portDrawH);
+  }
 
   // 2. Subtle breathing ink glints scattered delicately across the portrait
   for (let i = 0; i < LIVING_SPARKS.length; i += 1) {
@@ -908,19 +1037,26 @@ export function renderLivingTextAtmosphere(
       (s.ny + Math.sin(ambientTime * 0.4 + s.phase) * 0.008) * portDrawH;
     const r = 10 + pulse * 18;
     const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, r);
-    g.addColorStop(
-      0,
-      i % 2 === 0
-        ? `rgba(255, 242, 234, ${a.toFixed(3)})`
-        : `rgba(242, 155, 159, ${(a * 0.9).toFixed(3)})`
-    );
+    const sparkColor =
+      textMode === 'languages'
+        ? i % 2 === 0
+          ? `rgba(247, 208, 107, ${a.toFixed(3)})`
+          : `rgba(203, 176, 248, ${(a * 0.92).toFixed(3)})`
+        : textMode === 'quotes'
+          ? i % 2 === 0
+            ? `rgba(255, 224, 210, ${a.toFixed(3)})`
+            : `rgba(242, 143, 163, ${(a * 0.95).toFixed(3)})`
+          : i % 2 === 0
+            ? `rgba(255, 242, 234, ${a.toFixed(3)})`
+            : `rgba(242, 155, 159, ${(a * 0.9).toFixed(3)})`;
+    g.addColorStop(0, sparkColor);
     g.addColorStop(1, 'rgba(255, 240, 232, 0)');
     ctx.fillStyle = g;
     ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
   }
   ctx.restore();
 
-  // 3. Delicate living love-letter whispers drifting gently upward (single GPU font cache!)
+  // 3. Living love-letter whispers moving in each mode's unique direction (single GPU font cache!)
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const basePx = 18;
@@ -934,11 +1070,30 @@ export function renderLivingTextAtmosphere(
     const alpha = env * env * w.maxAlpha * fadeIn;
     if (alpha < 0.012) continue;
 
-    const sway = Math.sin(ambientTime * w.swayFreq + i * 1.3) * w.swayAmp;
-    const x = portDrawX + (w.baseX + sway) * portDrawW;
-    const y = portDrawY + (0.94 - life * 0.88) * portDrawH;
-    const scale = w.size / basePx;
+    let x: number;
+    let y: number;
 
+    if (textMode === 'languages') {
+      // Gentle falling multilingual rain whispers
+      const sway = Math.sin(ambientTime * w.swayFreq + i * 1.1) * w.swayAmp * 0.85;
+      x = portDrawX + (w.baseX + sway) * portDrawW;
+      y = portDrawY + (0.04 + life * 0.92) * portDrawH;
+    } else if (textMode === 'quotes') {
+      // Poetic horizontal love-lines drifting softly left↔right across the page
+      const goRight = i % 2 === 0;
+      const laneY = 0.08 + ((i * 0.173) % 0.82);
+      const bob = Math.sin(ambientTime * w.swayFreq + i * 1.7) * 0.016;
+      const nx = goRight ? 0.04 + life * 0.92 : 0.96 - life * 0.92;
+      x = portDrawX + nx * portDrawW;
+      y = portDrawY + (laneY + bob) * portDrawH;
+    } else {
+      // Mi Vida classic: warm whispers floating gently upward
+      const sway = Math.sin(ambientTime * w.swayFreq + i * 1.3) * w.swayAmp;
+      x = portDrawX + (w.baseX + sway) * portDrawW;
+      y = portDrawY + (0.94 - life * 0.88) * portDrawH;
+    }
+
+    const scale = w.size / basePx;
     ctx.setTransform(scale * dpr, 0, 0, scale * dpr, x * dpr, y * dpr);
     ctx.globalAlpha = alpha;
     ctx.fillStyle = w.color;
@@ -948,4 +1103,101 @@ export function renderLivingTextAtmosphere(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.globalAlpha = 1;
 }
+
+interface FloatingHeartConfig {
+  baseX: number; // viewport normalized X (kept mostly toward airy sides)
+  phase: number; // 0..1 cycle offset
+  speed: number; // slow upward float speed
+  size: number; // radius-like half-width in CSS px
+  swayAmp: number;
+  swayFreq: number;
+  pulseFreq: number;
+  tilt: number;
+  maxAlpha: number;
+  color: string;
+}
+
+// Intentionally sparse (only 10 delicate hearts) framing the photo without covering her face
+const PHOTO_HEARTS: FloatingHeartConfig[] = [
+  { baseX: 0.08, phase: 0.08, speed: 0.055, size: 13, swayAmp: 0.022, swayFreq: 0.9, pulseFreq: 2.1, tilt: -0.18, maxAlpha: 0.62, color: '#f29b9f' },
+  { baseX: 0.16, phase: 0.56, speed: 0.048, size: 18, swayAmp: 0.026, swayFreq: 0.72, pulseFreq: 1.8, tilt: 0.14, maxAlpha: 0.52, color: '#ffad96' },
+  { baseX: 0.24, phase: 0.31, speed: 0.062, size: 11, swayAmp: 0.018, swayFreq: 1.15, pulseFreq: 2.4, tilt: -0.12, maxAlpha: 0.58, color: '#fbf8f6' },
+  { baseX: 0.12, phase: 0.82, speed: 0.044, size: 15, swayAmp: 0.024, swayFreq: 0.84, pulseFreq: 1.9, tilt: 0.2, maxAlpha: 0.48, color: '#f7c2c5' },
+  { baseX: 0.29, phase: 0.68, speed: 0.052, size: 10, swayAmp: 0.015, swayFreq: 1.05, pulseFreq: 2.3, tilt: -0.09, maxAlpha: 0.44, color: '#f28fa3' },
+  { baseX: 0.72, phase: 0.21, speed: 0.05, size: 11, swayAmp: 0.016, swayFreq: 0.98, pulseFreq: 2.2, tilt: 0.11, maxAlpha: 0.46, color: '#f7c2c5' },
+  { baseX: 0.8, phase: 0.44, speed: 0.058, size: 16, swayAmp: 0.025, swayFreq: 0.78, pulseFreq: 1.95, tilt: -0.16, maxAlpha: 0.56, color: '#f29b9f' },
+  { baseX: 0.88, phase: 0.75, speed: 0.046, size: 19, swayAmp: 0.024, swayFreq: 0.68, pulseFreq: 1.75, tilt: 0.17, maxAlpha: 0.5, color: '#ffad96' },
+  { baseX: 0.93, phase: 0.12, speed: 0.06, size: 12, swayAmp: 0.018, swayFreq: 1.12, pulseFreq: 2.35, tilt: -0.14, maxAlpha: 0.58, color: '#fbf8f6' },
+  { baseX: 0.84, phase: 0.92, speed: 0.049, size: 13, swayAmp: 0.02, swayFreq: 0.88, pulseFreq: 2.05, tilt: 0.1, maxAlpha: 0.54, color: '#f28fa3' },
+];
+
+function traceHeartPath(ctx: CanvasRenderingContext2D, r: number): void {
+  ctx.beginPath();
+  ctx.moveTo(0, r * 0.36);
+  ctx.bezierCurveTo(0, -r * 0.18, -r * 0.96, -r * 0.18, -r * 0.96, r * 0.36);
+  ctx.bezierCurveTo(-r * 0.96, r * 0.84, -r * 0.3, r * 1.14, 0, r * 1.44);
+  ctx.bezierCurveTo(r * 0.3, r * 1.14, r * 0.96, r * 0.84, r * 0.96, r * 0.36);
+  ctx.bezierCurveTo(r * 0.96, -r * 0.18, 0, -r * 0.18, 0, r * 0.36);
+  ctx.closePath();
+}
+
+/**
+ * Renders a few delicate, glowing animated hearts softly floating around the photo.
+ */
+export function renderPhotoHearts(
+  ctx: CanvasRenderingContext2D,
+  time: number,
+  fade: number,
+  viewW: number,
+  viewH: number
+): void {
+  if (fade <= 0.01) return;
+
+  ctx.save();
+  for (let i = 0; i < PHOTO_HEARTS.length; i += 1) {
+    const h = PHOTO_HEARTS[i];
+    const life = (h.phase + time * h.speed) % 1;
+    // Soft bell envelope so hearts appear and dissolve effortlessly
+    const env = Math.sin(life * Math.PI);
+    const alpha = env * env * h.maxAlpha * fade;
+    if (alpha < 0.015) continue;
+
+    const sway = Math.sin(time * h.swayFreq + i * 1.7) * h.swayAmp;
+    const x = (h.baseX + sway) * viewW;
+    const y = (0.94 - life * 0.86) * viewH;
+    const beat = 1 + Math.sin(time * h.pulseFreq + i * 2.1) * 0.08;
+    const r = h.size * beat;
+    const rot = h.tilt + Math.sin(time * h.swayFreq * 0.85 + i) * 0.12;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+
+    // Subtle warm radial glow behind each heart
+    const glowR = r * 2.4;
+    const glow = ctx.createRadialGradient(0, r * 0.55, 0, 0, r * 0.55, glowR);
+    glow.addColorStop(0, h.color);
+    glow.addColorStop(1, 'rgba(242, 155, 159, 0)');
+    ctx.globalAlpha = alpha * 0.28;
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, r * 0.55, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Soft translucent heart fill + delicate luminous edge
+    traceHeartPath(ctx, r);
+    ctx.globalAlpha = alpha * 0.72;
+    ctx.fillStyle = h.color;
+    ctx.fill();
+
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = 'rgba(255, 248, 246, 0.75)';
+    ctx.stroke();
+
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 
