@@ -23,6 +23,7 @@ import {
   MUSIC_BY_TEXT_MODE,
   PHOTO_MUSIC_SRC,
   SPOTLIGHT_MUSIC_SRC,
+  TOTAL_STORY_DURATION,
   type ColorRevealMode,
   type TextLayerMode,
 } from './loveContent';
@@ -173,6 +174,7 @@ export default function App() {
 
   const handleReplay = useCallback(() => {
     setStoryComplete(false);
+    setStoryProgress(0);
     setIsPlaying(true);
     stageRef.current?.replay();
 
@@ -200,6 +202,12 @@ export default function App() {
     setIsPlaying((prev) => !prev);
   }, [storyComplete, handleReplay]);
 
+  const storyElapsedSec = storyComplete
+    ? TOTAL_STORY_DURATION
+    : storyProgress * TOTAL_STORY_DURATION;
+  const showSignature = storyComplete || storyElapsedSec >= 5;
+  const showQuotes = storyComplete || storyElapsedSec >= 3;
+
   const activeExploreQuote = LONG_DISTANCE_QUOTES[quoteIdx];
   const showingStoryCaption =
     !storyComplete && storyCaption.inStory && storyCaption.opacity > 0.01;
@@ -209,11 +217,13 @@ export default function App() {
   const displayedAccent = showingStoryCaption
     ? storyCaption.accent
     : activeExploreQuote.accent;
-  const captionOpacity = showingStoryCaption
-    ? storyCaption.opacity
-    : storyComplete
-      ? 1
-      : 0;
+  const captionOpacity = !showQuotes
+    ? 0
+    : showingStoryCaption
+      ? storyCaption.opacity
+      : storyComplete
+        ? 1
+        : 0;
 
   const handleSave = useCallback(() => {
     stageRef.current?.exportImage(displayedLead, displayedAccent);
@@ -231,6 +241,7 @@ export default function App() {
       const url = URL.createObjectURL(file);
       customUrlRef.current = url;
       setStoryComplete(false);
+      setStoryProgress(0);
       setIsPlaying(true);
       stageRef.current?.loadCustomImage(url);
       const audio = audioRef.current;
@@ -246,20 +257,60 @@ export default function App() {
   );
 
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showExitBtn, setShowExitBtn] = useState(false);
+  const exitHideTimerRef = useRef<number | null>(null);
 
   const handleToggleFullscreen = useCallback(() => {
-    setIsFullscreen((prev) => {
-      const next = !prev;
-      if (next) {
-        document.documentElement.requestFullscreen?.().catch(() => {
-          // Iframe/mobile browsers may block native fullscreen; UI-free view still works
-        });
-      } else if (document.fullscreenElement) {
-        document.exitFullscreen?.().catch(() => {});
+    const next = !isFullscreen;
+    setShowExitBtn(false);
+    if (exitHideTimerRef.current !== null) {
+      window.clearTimeout(exitHideTimerRef.current);
+      exitHideTimerRef.current = null;
+    }
+    setIsFullscreen(next);
+    if (next) {
+      document.documentElement.requestFullscreen?.().catch(() => {
+        // Iframe/mobile browsers may block native fullscreen; UI-free view still works
+      });
+    } else if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, [isFullscreen]);
+
+  // In full screen, keep Exit hidden until the user taps the screen, then auto-hide after 3.5s
+  useEffect(() => {
+    if (!isFullscreen) {
+      setShowExitBtn(false);
+      if (exitHideTimerRef.current !== null) {
+        window.clearTimeout(exitHideTimerRef.current);
+        exitHideTimerRef.current = null;
       }
-      return next;
-    });
-  }, []);
+      return;
+    }
+
+    const revealExit = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-exit-fullscreen]')) return;
+
+      setShowExitBtn(true);
+      if (exitHideTimerRef.current !== null) {
+        window.clearTimeout(exitHideTimerRef.current);
+      }
+      exitHideTimerRef.current = window.setTimeout(() => {
+        setShowExitBtn(false);
+        exitHideTimerRef.current = null;
+      }, 3500);
+    };
+
+    window.addEventListener('pointerdown', revealExit, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', revealExit);
+      if (exitHideTimerRef.current !== null) {
+        window.clearTimeout(exitHideTimerRef.current);
+        exitHideTimerRef.current = null;
+      }
+    };
+  }, [isFullscreen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -327,9 +378,13 @@ export default function App() {
       {isFullscreen ? (
         <button
           type="button"
+          data-exit-fullscreen
           onClick={handleToggleFullscreen}
           aria-label="Exit full screen"
-          className="fixed top-4 right-4 z-30 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#fbf8f6]/16 bg-[#0d0a0c]/55 px-3 py-1.5 text-xs font-medium text-[#fbf8f6]/82 backdrop-blur-md transition-opacity hover:border-[#f29b9f]/55 hover:bg-[#0d0a0c]/80 hover:text-[#fbf8f6] opacity-75 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0"
+          tabIndex={showExitBtn ? 0 : -1}
+          className={`fixed top-4 right-4 z-30 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#fbf8f6]/18 bg-[#0d0a0c]/65 px-3 py-1.5 text-xs font-medium text-[#fbf8f6]/90 backdrop-blur-md transition-opacity duration-300 hover:border-[#f29b9f]/55 hover:bg-[#0d0a0c]/85 hover:text-[#fbf8f6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 ${
+            showExitBtn ? 'opacity-90 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
         >
           <Minimize2 className="h-3.5 w-3.5 text-[#f29b9f]" aria-hidden="true" />
           <span>Exit</span>
@@ -386,8 +441,13 @@ export default function App() {
           isFullscreen ? 'pb-6 sm:pb-8' : 'pb-4 sm:pb-5'
         }`}
       >
-        {/* Always-visible stylish signature above the quotes */}
-        <div className="flex max-w-full items-center justify-center gap-2 sm:gap-3">
+        {/* Always-visible stylish signature above the quotes (fades in 5s after animation starts) */}
+        <div
+          className={`flex max-w-full items-center justify-center gap-2 transition-opacity duration-700 sm:gap-3 ${
+            showSignature ? 'opacity-100' : 'opacity-0'
+          }`}
+          aria-hidden={!showSignature}
+        >
           <span
             className="h-px w-5 shrink-0 bg-gradient-to-r from-transparent to-[#f29b9f]/70 sm:w-12"
             aria-hidden="true"
@@ -406,9 +466,9 @@ export default function App() {
           />
         </div>
 
-        {/* Iconic video-style floating italic caption */}
+        {/* Iconic video-style floating italic caption (fades in 3s after animation starts) */}
         <div
-          className="flex min-h-[3.2rem] max-w-3xl items-center justify-center gap-3 text-center transition-opacity duration-300"
+          className="flex min-h-[3.2rem] max-w-3xl items-center justify-center gap-3 text-center transition-opacity duration-700"
           style={{ opacity: captionOpacity }}
           aria-live="polite"
         >
@@ -453,7 +513,12 @@ export default function App() {
         {/* Quiet poetic whisper line in explore mode */}
         {storyComplete && !isFullscreen && (
           <p className="max-w-lg text-center text-xs tracking-[0.01em] text-[#fbf8f6]/60">
-            Move cursor to shine color through the letters · scroll to zoom
+            <span className="sm:hidden">
+              Pinch or double-tap to zoom · drag to read the letters
+            </span>
+            <span className="hidden sm:inline">
+              Move cursor to shine color · scroll or double-click to zoom
+            </span>
           </p>
         )}
 
@@ -496,6 +561,7 @@ export default function App() {
                     setTextMode(opt.value);
                     setActiveMusicKey(opt.value);
                     setStoryComplete(false);
+                    setStoryProgress(0);
                     setIsPlaying(true);
                   }}
                   aria-pressed={active}

@@ -143,6 +143,20 @@ export const CinematicPortraitStage = forwardRef<
     lastClientX: 0,
     lastClientY: 0,
   });
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map()
+  );
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    lastMidX: number;
+    lastMidY: number;
+  } | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number }>({
+    time: 0,
+    x: 0,
+    y: 0,
+  });
 
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>(
     'loading'
@@ -672,7 +686,81 @@ export const CinematicPortraitStage = forwardRef<
     };
   };
 
+  const beginPinchIfReady = () => {
+    const pts = Array.from(activePointersRef.current.values());
+    if (pts.length >= 2) {
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      pinchStateRef.current = {
+        startDist: Math.max(10, Math.hypot(dx, dy)),
+        startZoom: targetCamRef.current.zoom,
+        lastMidX: (pts[0].x + pts[1].x) * 0.5,
+        lastMidY: (pts[0].y + pts[1].y) * 0.5,
+      };
+      pointerRef.current.dragging = false;
+    } else {
+      pinchStateRef.current = null;
+    }
+  };
+
+  const canInteractZoom = () => storyFinishedRef.current || !isPlayingRef.current;
+
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pointers = activePointersRef.current;
+    if (pointers.has(e.pointerId)) {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Two-finger pinch-to-zoom & pan for mobile / touch screens
+    if (pointers.size >= 2 && pinchStateRef.current && canInteractZoom()) {
+      const pts = Array.from(pointers.values());
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      const dist = Math.max(10, Math.hypot(dx, dy));
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+
+      const pinch = pinchStateRef.current;
+      const prevZoom = targetCamRef.current.zoom;
+      const nextZoom = clamp(
+        pinch.startZoom * (dist / pinch.startDist),
+        1.0,
+        4.5
+      );
+
+      // Anchor zoom gently around the midpoint between both fingers
+      const { nx, ny } = screenToPortraitNorm(midX, midY);
+      if (nextZoom <= 1.03) {
+        targetCamRef.current.zoom = 1.0;
+        targetCamRef.current.x = 0.5;
+        targetCamRef.current.y = 0.48;
+      } else {
+        targetCamRef.current.zoom = nextZoom;
+        const { w, h } = viewSizeRef.current;
+        const panDx = midX - pinch.lastMidX;
+        const panDy = midY - pinch.lastMidY;
+        const sensitivity = 1 / (Math.min(w, h) * nextZoom * 0.85);
+        const pull = Math.max(0, Math.min(0.25, (nextZoom - prevZoom) * 0.2));
+        targetCamRef.current.x = clamp(
+          lerp(targetCamRef.current.x, nx, pull) - panDx * sensitivity,
+          0.05,
+          0.95
+        );
+        targetCamRef.current.y = clamp(
+          lerp(targetCamRef.current.y, ny, pull) - panDy * sensitivity,
+          0.05,
+          0.95
+        );
+      }
+
+      pinch.lastMidX = midX;
+      pinch.lastMidY = midY;
+      pointerRef.current.inside = true;
+      pointerRef.current.normX = nx;
+      pointerRef.current.normY = ny;
+      return;
+    }
+
     const { nx, ny } = screenToPortraitNorm(e.clientX, e.clientY);
     pointerRef.current.inside = true;
     pointerRef.current.normX = nx;
@@ -684,16 +772,16 @@ export const CinematicPortraitStage = forwardRef<
         const dx = e.clientX - pointerRef.current.lastClientX;
         const dy = e.clientY - pointerRef.current.lastClientY;
         const { w, h } = viewSizeRef.current;
-        const sensitivity = 1 / (Math.min(w, h) * camRef.current.zoom * 0.9);
+        const sensitivity = 1 / (Math.min(w, h) * camRef.current.zoom * 0.85);
         targetCamRef.current.x = clamp(
           targetCamRef.current.x - dx * sensitivity,
-          0.12,
-          0.88
+          0.05,
+          0.95
         );
         targetCamRef.current.y = clamp(
           targetCamRef.current.y - dy * sensitivity,
-          0.12,
-          0.88
+          0.05,
+          0.95
         );
       }
       pointerRef.current.lastClientX = e.clientX;
@@ -702,6 +790,19 @@ export const CinematicPortraitStage = forwardRef<
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture isn't supported for this event
+    }
+
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size >= 2) {
+      beginPinchIfReady();
+      return;
+    }
+
     const { nx, ny } = screenToPortraitNorm(e.clientX, e.clientY);
     pointerRef.current.inside = true;
     pointerRef.current.normX = nx;
@@ -709,21 +810,62 @@ export const CinematicPortraitStage = forwardRef<
     pointerRef.current.dragging = true;
     pointerRef.current.lastClientX = e.clientX;
     pointerRef.current.lastClientY = e.clientY;
+
+    // Double-tap / double-click to quickly zoom in on the tapped letters (or reset to 1x)
+    if (canInteractZoom()) {
+      const now = performance.now();
+      const prevTap = lastTapRef.current;
+      const distFromPrev = Math.hypot(
+        e.clientX - prevTap.x,
+        e.clientY - prevTap.y
+      );
+      if (now - prevTap.time < 300 && distFromPrev < 28) {
+        if (targetCamRef.current.zoom > 1.35) {
+          targetCamRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+        } else {
+          targetCamRef.current = {
+            x: clamp(nx, 0.08, 0.92),
+            y: clamp(ny, 0.08, 0.92),
+            zoom: 2.8,
+          };
+        }
+        lastTapRef.current = { time: 0, x: 0, y: 0 };
+      } else {
+        lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+      }
+    }
   };
 
-  const handlePointerUp = () => {
-    pointerRef.current.dragging = false;
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+    if (activePointersRef.current.size === 1) {
+      const remaining = Array.from(activePointersRef.current.values())[0];
+      pointerRef.current.dragging = true;
+      pointerRef.current.lastClientX = remaining.x;
+      pointerRef.current.lastClientY = remaining.y;
+    } else if (activePointersRef.current.size === 0) {
+      pointerRef.current.dragging = false;
+    }
   };
 
-  const handlePointerLeave = () => {
-    pointerRef.current.inside = false;
-    pointerRef.current.dragging = false;
+  const handlePointerLeave = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+    if (activePointersRef.current.size === 0) {
+      pointerRef.current.inside = false;
+      pointerRef.current.dragging = false;
+    }
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!storyFinishedRef.current && isPlayingRef.current) return;
-    const delta = -e.deltaY * 0.0015;
-    const nextZoom = clamp(targetCamRef.current.zoom + delta, 1.0, 3.2);
+    if (!canInteractZoom()) return;
+    const delta = -e.deltaY * 0.0018;
+    const nextZoom = clamp(targetCamRef.current.zoom + delta, 1.0, 4.5);
     targetCamRef.current.zoom = nextZoom;
     if (nextZoom <= 1.03) {
       targetCamRef.current.x = 0.5;
@@ -744,7 +886,7 @@ export const CinematicPortraitStage = forwardRef<
         onPointerCancel={handlePointerLeave}
         onPointerLeave={handlePointerLeave}
         onWheel={handleWheel}
-        className="block h-full w-full cursor-crosshair"
+        className="block h-full w-full cursor-crosshair touch-none"
         aria-label="Cinematic micro-text portrait filled with I love you, mi vida, and long-distance love quotes"
       />
 
