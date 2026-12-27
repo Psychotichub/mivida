@@ -4,12 +4,12 @@ import {
   ChevronRight,
   Download,
   ImagePlus,
+  Loader2,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   RotateCcw,
-  Square,
   Video,
   Volume2,
   VolumeX,
@@ -29,11 +29,7 @@ import {
   type ColorRevealMode,
   type TextLayerMode,
 } from './loveContent';
-import {
-  startReelVideoRecording,
-  type ReelRecorderHandle,
-  type VideoOverlayState,
-} from './videoRecorder';
+import { exportFullReelVideo } from './videoRecorder';
 
 type MusicTrackKey = TextLayerMode | ColorRevealMode;
 
@@ -65,19 +61,12 @@ export default function App() {
   const [savedNotice, setSavedNotice] = useState(false);
   const [musicPlaying, setMusicPlaying] = useState(false);
   const [musicMuted, setMusicMuted] = useState(false);
-  const [videoStatus, setVideoStatus] = useState<
-    'idle' | 'preparing' | 'recording' | 'saving' | 'saved'
-  >('idle');
-  const [videoElapsedSec, setVideoElapsedSec] = useState(0);
+  const [videoStatus, setVideoStatus] = useState<'idle' | 'exporting' | 'saved'>(
+    'idle'
+  );
+  const [videoProgress, setVideoProgress] = useState(0);
   const [videoError, setVideoError] = useState<string | null>(null);
-  const recorderRef = useRef<ReelRecorderHandle | null>(null);
-  const videoOverlayRef = useRef<VideoOverlayState>({
-    lead: '',
-    accent: '',
-    captionOpacity: 0,
-    signatureOpacity: 0,
-    elapsedSec: 0,
-  });
+  const exportAbortRef = useRef<AbortController | null>(null);
 
   const activeTrackSrc =
     activeMusicKey === 'spotlight'
@@ -118,11 +107,6 @@ export default function App() {
   const handleStoryComplete = useCallback(() => {
     setStoryComplete(true);
     setIsPlaying(false);
-    if (recorderRef.current) {
-      setVideoStatus('saving');
-      recorderRef.current.stop();
-      recorderRef.current = null;
-    }
   }, []);
 
   // Try starting background music immediately; if browser blocks autoplay, unlock on first tap/click
@@ -250,114 +234,61 @@ export default function App() {
         ? 1
         : 0;
 
-  // Keep latest overlay state synced for the real-time video compositor
-  videoOverlayRef.current = {
-    lead: displayedLead,
-    accent: displayedAccent,
-    captionOpacity,
-    signatureOpacity: showSignature ? 1 : 0,
-    elapsedSec: storyElapsedSec,
-  };
-
   const handleSave = useCallback(() => {
     stageRef.current?.exportImage(displayedLead, displayedAccent);
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 1800);
   }, [displayedLead, displayedAccent]);
 
-  const resumeLiveAudioAfterExport = useCallback(() => {
-    const audio = audioRef.current;
-    if (audio && !userMutedRef.current) {
-      audio
-        .play()
-        .then(() => setMusicPlaying(true))
-        .catch(() => setMusicPlaying(false));
-    }
-  }, []);
-
-  const handleToggleVideoExport = useCallback(async () => {
+  const handleExportVideo = useCallback(async () => {
+    if (videoStatus === 'exporting') return;
     setVideoError(null);
 
-    // If currently recording, stop early and still save the video
-    if (recorderRef.current) {
-      setVideoStatus('saving');
-      const handle = recorderRef.current;
-      recorderRef.current = null;
-      handle.stop();
+    const exportSource = stageRef.current?.getExportSource();
+    if (!exportSource) {
+      setVideoError('Portrait is still loading. Please try again.');
       return;
     }
 
-    if (videoStatus === 'preparing' || videoStatus === 'saving') return;
-
-    const sourceCanvas = stageRef.current?.getCanvasElement();
-    if (!sourceCanvas) {
-      setVideoError('Portrait canvas is not ready yet.');
-      return;
-    }
-
-    setVideoStatus('preparing');
-    setVideoElapsedSec(0);
-
-    // Pause live <audio> while recording to prevent double playback/echo
-    const liveAudio = audioRef.current;
-    if (liveAudio) {
-      liveAudio.pause();
-    }
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setVideoStatus('exporting');
+    setVideoProgress(0);
 
     try {
-      // Restart reel cleanly from 0s before starting capture
-      setStoryComplete(false);
-      setStoryProgress(0);
-      setIsPlaying(true);
-      stageRef.current?.replay();
-
-      const handle = await startReelVideoRecording({
-        sourceCanvas,
+      await exportFullReelVideo({
+        img: exportSource.img,
+        textMode,
+        colorMode,
         audioSrc: activeTrackSrc,
+        isCustomImage: exportSource.isCustom,
         filenameBase: `mi-vida-${textMode}`,
-        hearLiveAudio: !userMutedRef.current,
-        getOverlayState: () => videoOverlayRef.current,
-        onProgress: (sec) => setVideoElapsedSec(sec),
-        onComplete: () => {
-          recorderRef.current = null;
-          setVideoStatus('saved');
-          resumeLiveAudioAfterExport();
-          window.setTimeout(() => setVideoStatus('idle'), 2200);
-        },
-        onError: (msg) => {
-          recorderRef.current = null;
-          setVideoStatus('idle');
-          setVideoError(msg);
-          resumeLiveAudioAfterExport();
-          window.setTimeout(() => setVideoError(null), 4500);
-        },
+        onProgress: (pct) => setVideoProgress(pct),
+        signal: controller.signal,
       });
 
-      // Reset reel clock right at capture start so audio and video stay tightly synced
-      setStoryComplete(false);
-      setStoryProgress(0);
-      setIsPlaying(true);
-      stageRef.current?.replay();
-
-      recorderRef.current = handle;
-      setVideoStatus('recording');
+      if (controller.signal.aborted) return;
+      setVideoStatus('saved');
+      window.setTimeout(() => setVideoStatus('idle'), 2400);
     } catch (err) {
-      recorderRef.current = null;
+      if (controller.signal.aborted) return;
       setVideoStatus('idle');
+      setVideoProgress(0);
       setVideoError(
-        err instanceof Error ? err.message : 'Unable to save video.'
+        err instanceof Error ? err.message : 'Unable to export full video.'
       );
-      resumeLiveAudioAfterExport();
-      window.setTimeout(() => setVideoError(null), 4500);
+      window.setTimeout(() => setVideoError(null), 5000);
+    } finally {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+      }
     }
-  }, [activeTrackSrc, resumeLiveAudioAfterExport, textMode, videoStatus]);
+  }, [activeTrackSrc, colorMode, textMode, videoStatus]);
 
   useEffect(() => {
     return () => {
-      if (recorderRef.current) {
-        recorderRef.current.cancel();
-        recorderRef.current = null;
-      }
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
     };
   }, []);
 
@@ -774,34 +705,25 @@ export default function App() {
 
           <button
             type="button"
-            onClick={handleToggleVideoExport}
-            aria-label={
-              videoStatus === 'recording'
-                ? 'Stop and save video with audio'
-                : 'Save reel as video with audio'
-            }
-            disabled={videoStatus === 'preparing' || videoStatus === 'saving'}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 disabled:opacity-60 ${
-              videoStatus === 'recording'
-                ? 'bg-[#c84b3e]/35 text-[#fbf8f6] hover:bg-[#c84b3e]/50'
-                : 'text-[#fbf8f6]/85 hover:bg-[#fbf8f6]/10 hover:text-[#fbf8f6]'
-            }`}
+            onClick={handleExportVideo}
+            aria-label="Save full reel as video with audio"
+            disabled={videoStatus === 'exporting'}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[#fbf8f6]/85 transition-colors hover:bg-[#fbf8f6]/10 hover:text-[#fbf8f6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 disabled:opacity-75"
           >
-            {videoStatus === 'recording' ? (
-              <Square className="h-3.5 w-3.5 fill-[#ff8f85] text-[#ff8f85]" aria-hidden="true" />
+            {videoStatus === 'exporting' ? (
+              <Loader2
+                className="h-3.5 w-3.5 animate-spin text-[#f29b9f]"
+                aria-hidden="true"
+              />
             ) : (
               <Video className="h-3.5 w-3.5 text-[#f29b9f]" aria-hidden="true" />
             )}
             <span>
-              {videoStatus === 'preparing'
-                ? 'Starting...'
-                : videoStatus === 'recording'
-                  ? `Stop ${videoElapsedSec}s`
-                  : videoStatus === 'saving'
-                    ? 'Saving...'
-                    : videoStatus === 'saved'
-                      ? 'Video Saved'
-                      : 'Video'}
+              {videoStatus === 'exporting'
+                ? `${videoProgress}%`
+                : videoStatus === 'saved'
+                  ? 'Saved'
+                  : 'Video'}
             </span>
           </button>
         </nav>

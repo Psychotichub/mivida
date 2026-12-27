@@ -34,7 +34,7 @@ export interface CinematicPortraitHandle {
   exportImage: (lead: string, accent: string) => void;
   resetView: () => void;
   loadCustomImage: (src: string) => void;
-  getCanvasElement: () => HTMLCanvasElement | null;
+  getExportSource: () => { img: HTMLImageElement; isCustom: boolean } | null;
 }
 
 export interface ActiveCaption {
@@ -320,7 +320,10 @@ export const CinematicPortraitStage = forwardRef<
       replay,
       resetView,
       loadCustomImage,
-      getCanvasElement: () => canvasRef.current,
+      getExportSource: () =>
+        imgRef.current
+          ? { img: imgRef.current, isCustom: customImageActiveRef.current }
+          : null,
       exportImage: (lead: string, accent: string) => {
         if (!layersRef.current) return;
         exportCinematicPortraitPNG(
