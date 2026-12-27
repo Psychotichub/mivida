@@ -7,16 +7,20 @@ import {
   useState,
 } from 'react';
 import {
+  buildAmbientWhispers,
   buildMaskedPortraitLayers,
   buildSwirlParticles,
   exportCinematicPortraitPNG,
+  renderLivingTextAtmosphere,
   renderPortraitWithSpotlight,
   renderSwirlIntro,
+  type AmbientWhisper,
   type MaskedPortraitLayers,
   type SwirlPhraseParticle,
 } from '../cinematicPortraitEngine';
 import {
-  NEW_PORTRAIT_IMAGE_SRC,
+  PORTRAIT_BY_TEXT_MODE,
+  STORY_FOCUS_BY_TEXT_MODE,
   STORY_SCENES,
   SWIRL_INTRO_DURATION,
   TOTAL_STORY_DURATION,
@@ -72,8 +76,15 @@ export const CinematicPortraitStage = forwardRef<
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const imageCacheRef = useRef<Partial<Record<TextLayerMode, HTMLImageElement>>>(
+    {}
+  );
+  const hasInitialStartRef = useRef<boolean>(false);
+  const customImageActiveRef = useRef<boolean>(false);
   const layersRef = useRef<MaskedPortraitLayers | null>(null);
   const swirlRef = useRef<SwirlPhraseParticle[]>([]);
+  const whispersRef = useRef<AmbientWhisper[]>(buildAmbientWhispers(textMode));
+  const postReelTimeRef = useRef<number>(0);
   const viewSizeRef = useRef<{ w: number; h: number; dpr: number }>({
     w: 1280,
     h: 720,
@@ -142,15 +153,6 @@ export const CinematicPortraitStage = forwardRef<
     colorModeRef.current = colorMode;
   }, [colorMode]);
 
-  // Rebuild masked micro-text layers & pixel-attached swirl when textMode changes
-  useEffect(() => {
-    textModeRef.current = textMode;
-    if (imgRef.current) {
-      layersRef.current = buildMaskedPortraitLayers(imgRef.current, textMode);
-      swirlRef.current = buildSwirlParticles(imgRef.current, textMode);
-    }
-  }, [textMode]);
-
   const resizeCanvas = useCallback(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
@@ -166,6 +168,7 @@ export const CinematicPortraitStage = forwardRef<
   const replay = useCallback(() => {
     swirlRef.current = buildSwirlParticles(imgRef.current, textModeRef.current);
     storyTimeRef.current = 0;
+    postReelTimeRef.current = 0;
     storyFinishedRef.current = false;
     camRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
     targetCamRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
@@ -187,6 +190,7 @@ export const CinematicPortraitStage = forwardRef<
         swirlRef.current = buildSwirlParticles(img, textModeRef.current);
         setLoadState('ready');
         storyTimeRef.current = 0;
+        postReelTimeRef.current = 0;
         storyFinishedRef.current = false;
         camRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
         targetCamRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
@@ -214,11 +218,64 @@ export const CinematicPortraitStage = forwardRef<
     []
   );
 
+  // Rebuild masked micro-text layers, pixel-attached swirl & portrait image when textMode changes
+  useEffect(() => {
+    textModeRef.current = textMode;
+    whispersRef.current = buildAmbientWhispers(textMode);
+    customImageActiveRef.current = false;
+
+    const cached = imageCacheRef.current[textMode];
+    if (cached && cached.complete && cached.naturalWidth > 0) {
+      if (!hasInitialStartRef.current) {
+        hasInitialStartRef.current = true;
+        activateLoadedImage(cached);
+      } else {
+        imgRef.current = cached;
+        layersRef.current = buildMaskedPortraitLayers(cached, textMode);
+        swirlRef.current = buildSwirlParticles(cached, textMode);
+        setLoadState('ready');
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      imageCacheRef.current[textMode] = img;
+      if (cancelled || customImageActiveRef.current || textModeRef.current !== textMode) {
+        return;
+      }
+      if (!hasInitialStartRef.current) {
+        hasInitialStartRef.current = true;
+        activateLoadedImage(img, () => cancelled);
+      } else {
+        imgRef.current = img;
+        layersRef.current = buildMaskedPortraitLayers(img, textMode);
+        swirlRef.current = buildSwirlParticles(img, textMode);
+        setLoadState('ready');
+      }
+    };
+    img.onerror = () => {
+      if (!cancelled && !hasInitialStartRef.current) {
+        setLoadState('error');
+      }
+    };
+    img.src = PORTRAIT_BY_TEXT_MODE[textMode];
+
+    return () => {
+      cancelled = true;
+    };
+  }, [textMode, activateLoadedImage]);
+
   const loadCustomImage = useCallback(
     (src: string) => {
+      customImageActiveRef.current = true;
       setLoadState('loading');
       const img = new Image();
-      img.onload = () => activateLoadedImage(img);
+      img.onload = () => {
+        hasInitialStartRef.current = true;
+        activateLoadedImage(img);
+      };
       img.onerror = () => setLoadState('error');
       img.src = src;
     },
@@ -244,25 +301,19 @@ export const CinematicPortraitStage = forwardRef<
     [replay, resetView, loadCustomImage]
   );
 
-  // Load portrait photo directly from the local workspace asset
+  // Size canvas on mount and preload all portrait images for instant button switching
   useEffect(() => {
-    let cancelled = false;
     resizeCanvas();
 
-    const img = new Image();
-    img.onload = () => {
-      if (cancelled) return;
-      activateLoadedImage(img, () => cancelled);
-    };
-    img.onerror = () => {
-      if (!cancelled) setLoadState('error');
-    };
-    img.src = NEW_PORTRAIT_IMAGE_SRC;
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activateLoadedImage, resizeCanvas]);
+    (Object.keys(PORTRAIT_BY_TEXT_MODE) as TextLayerMode[]).forEach((mode) => {
+      if (imageCacheRef.current[mode]) return;
+      const preload = new Image();
+      preload.onload = () => {
+        imageCacheRef.current[mode] = preload;
+      };
+      preload.src = PORTRAIT_BY_TEXT_MODE[mode];
+    });
+  }, [resizeCanvas]);
 
   useEffect(() => {
     window.addEventListener('resize', resizeCanvas);
@@ -301,15 +352,22 @@ export const CinematicPortraitStage = forwardRef<
             if (storyTimeRef.current >= TOTAL_STORY_DURATION) {
               storyTimeRef.current = TOTAL_STORY_DURATION;
               storyFinishedRef.current = true;
+              postReelTimeRef.current = 0;
               onStoryComplete?.();
             }
+          } else if (storyFinishedRef.current) {
+            postReelTimeRef.current += dt;
           }
 
           const t = storyTimeRef.current;
+          const postT = postReelTimeRef.current;
           const inStory = !storyFinishedRef.current && isPlayingRef.current;
 
           const isVerticalImg = layers.height > layers.width;
           const cursorSpotRadius = isVerticalImg ? 0.34 : 0.21;
+          const ambientFade = storyFinishedRef.current
+            ? clamp(postT / 1.8, 0, 1)
+            : 0;
 
           let desiredCamX = targetCamRef.current.x;
           let desiredCamY = targetCamRef.current.y;
@@ -318,6 +376,16 @@ export const CinematicPortraitStage = forwardRef<
           let desiredSpotY = ptr.normY;
           let desiredSpotRadius = cursorSpotRadius;
           let desiredSpotAlpha = ptr.inside ? 0.94 : 0.0;
+
+          // After reel ends, gently drift a dreamy warm color spotlight across her face
+          // whenever the pointer isn't hovering — makes the micro-text portrait breathe!
+          if (storyFinishedRef.current && !ptr.inside && colorModeRef.current === 'spotlight') {
+            const orbit = postT * 0.42;
+            desiredSpotX = 0.54 + Math.sin(orbit) * 0.14;
+            desiredSpotY = 0.38 + Math.sin(orbit * 2) * 0.11;
+            desiredSpotRadius = isVerticalImg ? 0.3 : 0.23;
+            desiredSpotAlpha = 0.58 * ambientFade;
+          }
           let caption: ActiveCaption = {
             lead: '',
             accent: '',
@@ -333,21 +401,34 @@ export const CinematicPortraitStage = forwardRef<
 
             if (sceneIdx >= 0) {
               const scene = STORY_SCENES[sceneIdx];
+              const sceneOverride = customImageActiveRef.current
+                ? undefined
+                : STORY_FOCUS_BY_TEXT_MODE[textModeRef.current]?.[scene.id];
+              const sceneFocusX = sceneOverride?.focusX ?? scene.focusX;
+              const sceneFocusY = sceneOverride?.focusY ?? scene.focusY;
+              const sceneSpotRadius =
+                sceneOverride?.spotlightRadius ?? scene.spotlightRadius;
               const sceneDur = scene.endSec - scene.startSec;
               const localT = clamp((t - scene.startSec) / sceneDur, 0, 1);
 
               // Smooth glide from previous scene during first 38% of scene
               const prevScene = sceneIdx > 0 ? STORY_SCENES[sceneIdx - 1] : null;
+              const prevOverride =
+                prevScene && !customImageActiveRef.current
+                  ? STORY_FOCUS_BY_TEXT_MODE[textModeRef.current]?.[prevScene.id]
+                  : undefined;
+              const prevFocusX = prevOverride?.focusX ?? prevScene?.focusX ?? sceneFocusX;
+              const prevFocusY = prevOverride?.focusY ?? prevScene?.focusY ?? sceneFocusY;
               const moveT = easeInOutCubic(clamp(localT / 0.42, 0, 1));
               const subtleDrift = Math.sin(localT * Math.PI) * 0.06;
 
               if (inStory) {
                 desiredCamX = prevScene
-                  ? lerp(prevScene.focusX, scene.focusX, moveT)
-                  : scene.focusX;
+                  ? lerp(prevFocusX, sceneFocusX, moveT)
+                  : sceneFocusX;
                 desiredCamY = prevScene
-                  ? lerp(prevScene.focusY, scene.focusY, moveT)
-                  : scene.focusY;
+                  ? lerp(prevFocusY, sceneFocusY, moveT)
+                  : sceneFocusY;
                 desiredZoom =
                   (prevScene
                     ? lerp(prevScene.zoom, scene.zoom, moveT)
@@ -366,9 +447,9 @@ export const CinematicPortraitStage = forwardRef<
                 desiredSpotRadius = cursorSpotRadius;
                 desiredSpotAlpha = 0.96;
               } else {
-                desiredSpotX = scene.focusX;
-                desiredSpotY = scene.focusY;
-                desiredSpotRadius = scene.spotlightRadius;
+                desiredSpotX = sceneFocusX;
+                desiredSpotY = sceneFocusY;
+                desiredSpotRadius = sceneSpotRadius;
                 desiredSpotAlpha = scene.spotlightAlpha;
               }
 
@@ -415,7 +496,13 @@ export const CinematicPortraitStage = forwardRef<
               ? lerp(1.06, 1.0, easeInOutCubic(clamp((t - 2.6) / 3.3, 0, 1)))
               : 1.0;
 
-          const effectiveZoom = camRef.current.zoom * revealZoomFactor;
+          // Subtle living breath once reel finishes (±1.2% scale gently pulsing like a heartbeat)
+          const breathZoom =
+            storyFinishedRef.current
+              ? 1 + Math.sin(postT * 0.78) * 0.012 * ambientFade
+              : 1.0;
+
+          const effectiveZoom = camRef.current.zoom * revealZoomFactor * breathZoom;
 
           // Compute exact rendered portrait rect so every flying phrase attaches pixel-for-pixel
           const imgAspect = layers.width / layers.height;
@@ -447,6 +534,21 @@ export const CinematicPortraitStage = forwardRef<
             colorModeRef.current,
             portraitOpacity
           );
+
+          // Render living post-reel shimmer wave, ink glints & floating love-letter whispers
+          if (storyFinishedRef.current && colorModeRef.current !== 'photo') {
+            renderLivingTextAtmosphere(
+              ctx,
+              whispersRef.current,
+              postT,
+              ambientFade,
+              dpr,
+              portDrawX,
+              portDrawY,
+              portDrawW,
+              portDrawH
+            );
+          }
 
           // Render full-screen pixel-attached swirling love letters converging into the portrait
           if (t < SWIRL_INTRO_DURATION) {

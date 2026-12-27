@@ -16,11 +16,16 @@ import {
   type CinematicPortraitHandle,
 } from './components/CinematicPortraitStage';
 import {
+  COLOR_MUSIC_SRC,
   LONG_DISTANCE_QUOTES,
   MUSIC_BY_TEXT_MODE,
+  PHOTO_MUSIC_SRC,
+  SPOTLIGHT_MUSIC_SRC,
   type ColorRevealMode,
   type TextLayerMode,
 } from './loveContent';
+
+type MusicTrackKey = TextLayerMode | ColorRevealMode;
 
 const TEXT_OPTIONS: { value: TextLayerMode; label: string }[] = [
   { value: 'mivida', label: 'Mi Vida' },
@@ -43,6 +48,7 @@ export default function App() {
   const currentTrackRef = useRef<string>(MUSIC_BY_TEXT_MODE.mivida);
   const [textMode, setTextMode] = useState<TextLayerMode>('mivida');
   const [colorMode, setColorMode] = useState<ColorRevealMode>('spotlight');
+  const [activeMusicKey, setActiveMusicKey] = useState<MusicTrackKey>('mivida');
   const [isPlaying, setIsPlaying] = useState(true);
   const [storyComplete, setStoryComplete] = useState(false);
   const [storyProgress, setStoryProgress] = useState(0);
@@ -50,7 +56,14 @@ export default function App() {
   const [musicPlaying, setMusicPlaying] = useState(false);
   const [musicMuted, setMusicMuted] = useState(false);
 
-  const activeTrackSrc = MUSIC_BY_TEXT_MODE[textMode];
+  const activeTrackSrc =
+    activeMusicKey === 'spotlight'
+      ? SPOTLIGHT_MUSIC_SRC
+      : activeMusicKey === 'color'
+        ? COLOR_MUSIC_SRC
+        : activeMusicKey === 'photo'
+          ? PHOTO_MUSIC_SRC
+          : MUSIC_BY_TEXT_MODE[activeMusicKey];
 
   // Caption driven by choreographed story during reel, or rotating LDR quotes in explore mode
   const [storyCaption, setStoryCaption] = useState<ActiveCaption>({
@@ -117,22 +130,25 @@ export default function App() {
     };
   }, []);
 
-  // Switch track seamlessly whenever textMode changes (Mi Vida / Languages / Love Lines)
+  // Switch track seamlessly whenever activeTrackSrc changes (Mi Vida / Languages / Love Lines / Spotlight)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    const nextSrc = MUSIC_BY_TEXT_MODE[textMode];
-    if (currentTrackRef.current === nextSrc) return;
-    currentTrackRef.current = nextSrc;
+    if (currentTrackRef.current === activeTrackSrc) return;
+    currentTrackRef.current = activeTrackSrc;
 
-    audio.currentTime = 0;
+    try {
+      audio.currentTime = 0;
+    } catch {
+      // Newly assigned src already starts at 0 before metadata loads
+    }
     if (!userMutedRef.current) {
       audio
         .play()
         .then(() => setMusicPlaying(true))
         .catch(() => setMusicPlaying(false));
     }
-  }, [textMode]);
+  }, [activeTrackSrc]);
 
   const handleToggleMusic = useCallback(() => {
     const audio = audioRef.current;
@@ -159,11 +175,18 @@ export default function App() {
     stageRef.current?.replay();
 
     const audio = audioRef.current;
-    if (audio && !userMutedRef.current && audio.paused) {
-      audio
-        .play()
-        .then(() => setMusicPlaying(true))
-        .catch(() => setMusicPlaying(false));
+    if (audio) {
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // Ignore if audio metadata is not ready yet
+      }
+      if (!userMutedRef.current) {
+        audio
+          .play()
+          .then(() => setMusicPlaying(true))
+          .catch(() => setMusicPlaying(false));
+      }
     }
   }, []);
 
@@ -404,7 +427,10 @@ export default function App() {
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => setTextMode(opt.value)}
+                  onClick={() => {
+                    setTextMode(opt.value);
+                    setActiveMusicKey(opt.value);
+                  }}
                   aria-pressed={active}
                   className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 ${
                     active
@@ -434,7 +460,10 @@ export default function App() {
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => setColorMode(opt.value)}
+                  onClick={() => {
+                    setColorMode(opt.value);
+                    setActiveMusicKey(opt.value);
+                  }}
                   aria-pressed={active}
                   className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 ${
                     active

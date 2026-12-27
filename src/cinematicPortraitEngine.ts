@@ -784,3 +784,168 @@ export function exportCinematicPortraitPNG(
   link.href = canvas.toDataURL('image/png');
   link.click();
 }
+
+export interface AmbientWhisper {
+  text: string;
+  baseX: number; // 0..1 across portrait width
+  phase: number; // 0..1 cycle offset
+  speed: number; // cycle speed
+  swayAmp: number;
+  swayFreq: number;
+  size: number;
+  color: string;
+  maxAlpha: number;
+}
+
+const LIVING_SPARKS: { nx: number; ny: number; phase: number; speed: number }[] =
+  Array.from({ length: 34 }, (_, i) => ({
+    nx: 0.08 + seededRandom(i * 3.17 + 1.2) * 0.84,
+    ny: 0.08 + seededRandom(i * 5.41 + 2.7) * 0.84,
+    phase: seededRandom(i * 7.13 + 0.5) * Math.PI * 2,
+    speed: 0.85 + seededRandom(i * 2.29 + 3.1) * 1.15,
+  }));
+
+export function buildAmbientWhispers(textMode: TextLayerMode): AmbientWhisper[] {
+  const pool =
+    textMode === 'languages'
+      ? [
+          'I love you',
+          'mi vida',
+          'Te amo',
+          "Je t'aime",
+          'Ti amo',
+          'Ich liebe dich',
+          '愛してる',
+          '사랑해',
+          'Seni seviyorum',
+          'Mahal kita',
+        ]
+      : textMode === 'quotes'
+        ? [
+            'always you',
+            'same moon',
+            'mi vida',
+            'I love you',
+            'my home',
+            'every mile',
+            'only you',
+            'counting days',
+          ]
+        : ['I love you', 'mi vida', 'i love you', 'Mi Vida', 'always you'];
+
+  const colors = ['#fbf8f6', '#f29b9f', '#f7d06b', '#ffad8c'];
+
+  return Array.from({ length: 24 }, (_, i) => ({
+    text: pool[i % pool.length],
+    baseX: 0.06 + seededRandom(i * 2.13 + 0.4) * 0.88,
+    phase: seededRandom(i * 4.37 + 1.9),
+    speed: 0.045 + seededRandom(i * 1.79 + 0.8) * 0.045,
+    swayAmp: 0.018 + seededRandom(i * 6.11 + 2.3) * 0.024,
+    swayFreq: 0.55 + seededRandom(i * 3.07 + 1.1) * 0.55,
+    size: 11 + Math.round(seededRandom(i * 5.23 + 0.6) * 7),
+    color: colors[i % colors.length],
+    maxAlpha: 0.16 + seededRandom(i * 8.17 + 1.5) * 0.24,
+  }));
+}
+
+/**
+ * Renders subtle, hypnotic post-reel life across the typographic portrait:
+ *  - Soft candlelit sheen sweeping diagonally over the micro-text
+ *  - Faint warm twinkling ink highlights breathing slowly across the face
+ *  - Delicate translucent love-letter whispers floating gently upward
+ */
+export function renderLivingTextAtmosphere(
+  ctx: CanvasRenderingContext2D,
+  whispers: AmbientWhisper[],
+  ambientTime: number,
+  fadeIn: number,
+  dpr: number,
+  portDrawX: number,
+  portDrawY: number,
+  portDrawW: number,
+  portDrawH: number
+): void {
+  if (fadeIn <= 0.005) return;
+
+  // 1. Soft diagonal warm light-wave sweeping slowly across the portrait typography
+  const sweepProgress = (ambientTime * 0.14) % 1.45; // gentle ~10s period with brief rest
+  const sweepPos = -0.25 + sweepProgress;
+  const bandX0 = portDrawX + (sweepPos - 0.18) * portDrawW;
+  const bandX1 = portDrawX + (sweepPos + 0.18) * portDrawW;
+  const bandY0 = portDrawY + (sweepPos - 0.18) * portDrawH;
+  const bandY1 = portDrawY + (sweepPos + 0.18) * portDrawH;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(portDrawX, portDrawY, portDrawW, portDrawH);
+  ctx.clip();
+
+  ctx.globalCompositeOperation = 'lighter';
+  const shimmer = ctx.createLinearGradient(bandX0, bandY0, bandX1, bandY1);
+  shimmer.addColorStop(0, 'rgba(255, 240, 232, 0)');
+  shimmer.addColorStop(
+    0.45,
+    `rgba(242, 155, 159, ${(0.075 * fadeIn).toFixed(3)})`
+  );
+  shimmer.addColorStop(
+    0.55,
+    `rgba(255, 245, 238, ${(0.09 * fadeIn).toFixed(3)})`
+  );
+  shimmer.addColorStop(1, 'rgba(255, 240, 232, 0)');
+  ctx.fillStyle = shimmer;
+  ctx.fillRect(portDrawX, portDrawY, portDrawW, portDrawH);
+
+  // 2. Subtle breathing ink glints scattered delicately across the portrait
+  for (let i = 0; i < LIVING_SPARKS.length; i += 1) {
+    const s = LIVING_SPARKS[i];
+    const pulse = 0.5 + 0.5 * Math.sin(ambientTime * s.speed + s.phase);
+    const a = pulse * pulse * pulse * 0.28 * fadeIn;
+    if (a < 0.015) continue;
+
+    const sx = portDrawX + s.nx * portDrawW;
+    const sy =
+      portDrawY +
+      (s.ny + Math.sin(ambientTime * 0.4 + s.phase) * 0.008) * portDrawH;
+    const r = 10 + pulse * 18;
+    const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, r);
+    g.addColorStop(
+      0,
+      i % 2 === 0
+        ? `rgba(255, 242, 234, ${a.toFixed(3)})`
+        : `rgba(242, 155, 159, ${(a * 0.9).toFixed(3)})`
+    );
+    g.addColorStop(1, 'rgba(255, 240, 232, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
+  }
+  ctx.restore();
+
+  // 3. Delicate living love-letter whispers drifting gently upward (single GPU font cache!)
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const basePx = 18;
+  ctx.font = `italic 500 ${basePx}px "Cormorant Garamond", Georgia, serif`;
+
+  for (let i = 0; i < whispers.length; i += 1) {
+    const w = whispers[i];
+    const life = (w.phase + ambientTime * w.speed) % 1;
+    // Soft bell fade in/out so words appear and dissolve silently like mist
+    const env = Math.sin(life * Math.PI);
+    const alpha = env * env * w.maxAlpha * fadeIn;
+    if (alpha < 0.012) continue;
+
+    const sway = Math.sin(ambientTime * w.swayFreq + i * 1.3) * w.swayAmp;
+    const x = portDrawX + (w.baseX + sway) * portDrawW;
+    const y = portDrawY + (0.94 - life * 0.88) * portDrawH;
+    const scale = w.size / basePx;
+
+    ctx.setTransform(scale * dpr, 0, 0, scale * dpr, x * dpr, y * dpr);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = w.color;
+    ctx.fillText(w.text, 0, 0);
+  }
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.globalAlpha = 1;
+}
+

@@ -5,11 +5,21 @@ export const BACKGROUND_MUSIC_SRC = '/assets/mylove/alfaz_87fc7fdb_87fc7fdb.mp3'
 export type TextLayerMode = 'mivida' | 'languages' | 'quotes';
 export type ColorRevealMode = 'spotlight' | 'color' | 'photo';
 
+export const PORTRAIT_BY_TEXT_MODE: Record<TextLayerMode, string> = {
+  mivida: '/assets/mylove/12_5cebb9fb.jpeg',
+  languages: '/assets/mylove/languages_portrait.jpeg',
+  quotes: '/assets/mylove/lovelines_portrait.jpeg',
+};
+
 export const MUSIC_BY_TEXT_MODE: Record<TextLayerMode, string> = {
   mivida: '/assets/mylove/alfaz_87fc7fdb_87fc7fdb.mp3',
   languages: '/assets/mylove/alfaz_1_041b2409.mp3',
   quotes: '/assets/mylove/alfaz_2_3943a7ce.mp3',
 };
+
+export const SPOTLIGHT_MUSIC_SRC = '/assets/mylove/perfect_1_2d20838a.mp3';
+export const COLOR_MUSIC_SRC = '/assets/mylove/I_Think_They_Call_This_Love_99284605.mp3';
+export const PHOTO_MUSIC_SRC = '/assets/mylove/lakhau_hajarau_a6ee1ded.mp3';
 
 export interface LoveQuote {
   id: string;
@@ -372,3 +382,23 @@ export const STORY_SCENES: StoryScene[] = [
     showCaption: true,
   },
 ];
+
+// Per-portrait landmark overrides so spotlight zooms hit eyes, lips & details accurately
+export const STORY_FOCUS_BY_TEXT_MODE: Record<
+  TextLayerMode,
+  Partial<Record<string, { focusX: number; focusY: number; spotlightRadius?: number }>>
+> = {
+  mivida: {},
+  languages: {
+    eyes: { focusX: 0.6, focusY: 0.29 },
+    smile: { focusX: 0.57, focusY: 0.52 },
+    flower: { focusX: 0.37, focusY: 0.41, spotlightRadius: 0.2 },
+    distance: { focusX: 0.55, focusY: 0.38 },
+  },
+  quotes: {
+    eyes: { focusX: 0.625, focusY: 0.34 },
+    smile: { focusX: 0.64, focusY: 0.58 },
+    flower: { focusX: 0.59, focusY: 0.42, spotlightRadius: 0.22 },
+    distance: { focusX: 0.62, focusY: 0.44 },
+  },
+};
