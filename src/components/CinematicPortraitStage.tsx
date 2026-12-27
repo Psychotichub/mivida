@@ -1,0 +1,624 @@
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
+import {
+  buildMaskedPortraitLayers,
+  buildSwirlParticles,
+  exportCinematicPortraitPNG,
+  renderPortraitWithSpotlight,
+  renderSwirlIntro,
+  type MaskedPortraitLayers,
+  type SwirlPhraseParticle,
+} from '../cinematicPortraitEngine';
+import {
+  NEW_PORTRAIT_IMAGE_SRC,
+  STORY_SCENES,
+  SWIRL_INTRO_DURATION,
+  TOTAL_STORY_DURATION,
+  type ColorRevealMode,
+  type TextLayerMode,
+} from '../loveContent';
+
+export interface CinematicPortraitHandle {
+  replay: () => void;
+  exportImage: (lead: string, accent: string) => void;
+  resetView: () => void;
+  loadCustomImage: (src: string) => void;
+}
+
+export interface ActiveCaption {
+  lead: string;
+  accent: string;
+  opacity: number;
+  inStory: boolean;
+}
+
+interface CinematicPortraitStageProps {
+  textMode: TextLayerMode;
+  colorMode: ColorRevealMode;
+  isPlaying: boolean;
+  onStoryStateChange?: (state: {
+    playing: boolean;
+    progress: number;
+    caption: ActiveCaption;
+  }) => void;
+  onStoryComplete?: () => void;
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+export const CinematicPortraitStage = forwardRef<
+  CinematicPortraitHandle,
+  CinematicPortraitStageProps
+>(function CinematicPortraitStage(
+  { textMode, colorMode, isPlaying, onStoryStateChange, onStoryComplete },
+  ref
+) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const layersRef = useRef<MaskedPortraitLayers | null>(null);
+  const swirlRef = useRef<SwirlPhraseParticle[]>([]);
+  const viewSizeRef = useRef<{ w: number; h: number; dpr: number }>({
+    w: 1280,
+    h: 720,
+    dpr: 1,
+  });
+
+  // Playback refs
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  const storyTimeRef = useRef<number>(0);
+  const storyFinishedRef = useRef<boolean>(false);
+  const lastFrameRef = useRef<number>(0);
+  const rafRef = useRef<number | null>(null);
+  const lastUiReportRef = useRef<number>(0);
+
+  // Latest props
+  const colorModeRef = useRef<ColorRevealMode>(colorMode);
+  const textModeRef = useRef<TextLayerMode>(textMode);
+
+  // Interactive camera & pointer spotlight state
+  const camRef = useRef<{ x: number; y: number; zoom: number }>({
+    x: 0.5,
+    y: 0.48,
+    zoom: 1.0,
+  });
+  const targetCamRef = useRef<{ x: number; y: number; zoom: number }>({
+    x: 0.5,
+    y: 0.48,
+    zoom: 1.0,
+  });
+  const spotRef = useRef<{
+    x: number;
+    y: number;
+    radius: number;
+    alpha: number;
+  }>({
+    x: 0.62,
+    y: 0.32,
+    radius: 0.22,
+    alpha: 0,
+  });
+  const pointerRef = useRef<{
+    inside: boolean;
+    normX: number;
+    normY: number;
+    dragging: boolean;
+    lastClientX: number;
+    lastClientY: number;
+  }>({
+    inside: false,
+    normX: 0.62,
+    normY: 0.32,
+    dragging: false,
+    lastClientX: 0,
+    lastClientY: 0,
+  });
+
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>(
+    'loading'
+  );
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    colorModeRef.current = colorMode;
+  }, [colorMode]);
+
+  // Rebuild masked micro-text layers & pixel-attached swirl when textMode changes
+  useEffect(() => {
+    textModeRef.current = textMode;
+    if (imgRef.current) {
+      layersRef.current = buildMaskedPortraitLayers(imgRef.current, textMode);
+      swirlRef.current = buildSwirlParticles(imgRef.current, textMode);
+    }
+  }, [textMode]);
+
+  const resizeCanvas = useCallback(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+    const w = Math.max(320, container.clientWidth);
+    const h = Math.max(320, container.clientHeight);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    viewSizeRef.current = { w, h, dpr };
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }, []);
+
+  const replay = useCallback(() => {
+    swirlRef.current = buildSwirlParticles(imgRef.current, textModeRef.current);
+    storyTimeRef.current = 0;
+    storyFinishedRef.current = false;
+    camRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+    targetCamRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+    spotRef.current.alpha = 0;
+    lastFrameRef.current = performance.now();
+  }, []);
+
+  const resetView = useCallback(() => {
+    targetCamRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+  }, []);
+
+  const activateLoadedImage = useCallback(
+    (img: HTMLImageElement, checkCancelled?: () => boolean) => {
+      imgRef.current = img;
+
+      const startExperience = () => {
+        if (checkCancelled?.()) return;
+        layersRef.current = buildMaskedPortraitLayers(img, textModeRef.current);
+        swirlRef.current = buildSwirlParticles(img, textModeRef.current);
+        setLoadState('ready');
+        storyTimeRef.current = 0;
+        storyFinishedRef.current = false;
+        camRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+        targetCamRef.current = { x: 0.5, y: 0.48, zoom: 1.0 };
+        spotRef.current.alpha = 0;
+        lastFrameRef.current = performance.now();
+      };
+
+      // Briefly wait for web fonts so we never rebuild heavy canvases mid-swirl!
+      if (document.fonts && document.fonts.ready) {
+        let started = false;
+        const once = () => {
+          if (started) return;
+          started = true;
+          startExperience();
+        };
+        const timer = window.setTimeout(once, 320);
+        document.fonts.ready.then(() => {
+          window.clearTimeout(timer);
+          once();
+        });
+      } else {
+        startExperience();
+      }
+    },
+    []
+  );
+
+  const loadCustomImage = useCallback(
+    (src: string) => {
+      setLoadState('loading');
+      const img = new Image();
+      img.onload = () => activateLoadedImage(img);
+      img.onerror = () => setLoadState('error');
+      img.src = src;
+    },
+    [activateLoadedImage]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      replay,
+      resetView,
+      loadCustomImage,
+      exportImage: (lead: string, accent: string) => {
+        if (!layersRef.current) return;
+        exportCinematicPortraitPNG(
+          layersRef.current,
+          colorModeRef.current,
+          lead,
+          accent
+        );
+      },
+    }),
+    [replay, resetView, loadCustomImage]
+  );
+
+  // Load portrait photo directly from the local workspace asset
+  useEffect(() => {
+    let cancelled = false;
+    resizeCanvas();
+
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      activateLoadedImage(img, () => cancelled);
+    };
+    img.onerror = () => {
+      if (!cancelled) setLoadState('error');
+    };
+    img.src = NEW_PORTRAIT_IMAGE_SRC;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activateLoadedImage, resizeCanvas]);
+
+  useEffect(() => {
+    window.addEventListener('resize', resizeCanvas);
+    return () => window.removeEventListener('resize', resizeCanvas);
+  }, [resizeCanvas]);
+
+  // Main 60fps cinematic reel + interactive spotlight loop
+  useEffect(() => {
+    const tick = (now: number) => {
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      const layers = layersRef.current;
+      const { w, h, dpr } = viewSizeRef.current;
+
+      const rawDt =
+        lastFrameRef.current > 0
+          ? Math.min(0.034, Math.max(0.001, (now - lastFrameRef.current) / 1000))
+          : 0.016;
+      const dt = rawDt;
+      lastFrameRef.current = now;
+
+      if (ctx) {
+        ctx.save();
+        ctx.scale(dpr, dpr);
+
+        // Deep obsidian cinema backdrop
+        ctx.fillStyle = '#050505';
+        ctx.fillRect(0, 0, w, h);
+
+        if (layers) {
+          const ptr = pointerRef.current;
+
+          // Advance cinematic timeline when playing and not yet finished
+          if (isPlayingRef.current && !storyFinishedRef.current) {
+            storyTimeRef.current += dt;
+            if (storyTimeRef.current >= TOTAL_STORY_DURATION) {
+              storyTimeRef.current = TOTAL_STORY_DURATION;
+              storyFinishedRef.current = true;
+              onStoryComplete?.();
+            }
+          }
+
+          const t = storyTimeRef.current;
+          const inStory = !storyFinishedRef.current && isPlayingRef.current;
+
+          const isVerticalImg = layers.height > layers.width;
+          const cursorSpotRadius = isVerticalImg ? 0.34 : 0.21;
+
+          let desiredCamX = targetCamRef.current.x;
+          let desiredCamY = targetCamRef.current.y;
+          let desiredZoom = targetCamRef.current.zoom;
+          let desiredSpotX = ptr.normX;
+          let desiredSpotY = ptr.normY;
+          let desiredSpotRadius = cursorSpotRadius;
+          let desiredSpotAlpha = ptr.inside ? 0.94 : 0.0;
+          let caption: ActiveCaption = {
+            lead: '',
+            accent: '',
+            opacity: 0,
+            inStory: false,
+          };
+
+          if (!storyFinishedRef.current && t < TOTAL_STORY_DURATION) {
+            // Find active story scene
+            const sceneIdx = STORY_SCENES.findIndex(
+              (s) => t >= s.startSec && t <= s.endSec
+            );
+
+            if (sceneIdx >= 0) {
+              const scene = STORY_SCENES[sceneIdx];
+              const sceneDur = scene.endSec - scene.startSec;
+              const localT = clamp((t - scene.startSec) / sceneDur, 0, 1);
+
+              // Smooth glide from previous scene during first 38% of scene
+              const prevScene = sceneIdx > 0 ? STORY_SCENES[sceneIdx - 1] : null;
+              const moveT = easeInOutCubic(clamp(localT / 0.42, 0, 1));
+              const subtleDrift = Math.sin(localT * Math.PI) * 0.06;
+
+              if (inStory) {
+                desiredCamX = prevScene
+                  ? lerp(prevScene.focusX, scene.focusX, moveT)
+                  : scene.focusX;
+                desiredCamY = prevScene
+                  ? lerp(prevScene.focusY, scene.focusY, moveT)
+                  : scene.focusY;
+                desiredZoom =
+                  (prevScene
+                    ? lerp(prevScene.zoom, scene.zoom, moveT)
+                    : scene.zoom) + subtleDrift;
+                targetCamRef.current = {
+                  x: desiredCamX,
+                  y: desiredCamY,
+                  zoom: desiredZoom,
+                };
+              }
+
+              // Spotlight tracks scene landmark in story mode, OR cursor if user hovers/pauses
+              if (ptr.inside) {
+                desiredSpotX = ptr.normX;
+                desiredSpotY = ptr.normY;
+                desiredSpotRadius = cursorSpotRadius;
+                desiredSpotAlpha = 0.96;
+              } else {
+                desiredSpotX = scene.focusX;
+                desiredSpotY = scene.focusY;
+                desiredSpotRadius = scene.spotlightRadius;
+                desiredSpotAlpha = scene.spotlightAlpha;
+              }
+
+              // Fade caption softly in & out inside scene window
+              const fadeIn = clamp(localT / 0.18, 0, 1);
+              const fadeOut = clamp((1 - localT) / 0.18, 0, 1);
+              caption = {
+                lead: scene.lead,
+                accent: scene.accent,
+                opacity: scene.showCaption ? Math.min(fadeIn, fadeOut) : 0,
+                inStory: true,
+              };
+            }
+          }
+
+          // Smooth camera & spotlight damping
+          const camLerp = Math.min(1, dt * (inStory ? 4.2 : 7.5));
+          camRef.current.x = lerp(camRef.current.x, desiredCamX, camLerp);
+          camRef.current.y = lerp(camRef.current.y, desiredCamY, camLerp);
+          camRef.current.zoom = lerp(camRef.current.zoom, desiredZoom, camLerp);
+
+          const spotLerp = Math.min(1, dt * 8.5);
+          spotRef.current.x = lerp(spotRef.current.x, desiredSpotX, spotLerp);
+          spotRef.current.y = lerp(spotRef.current.y, desiredSpotY, spotLerp);
+          spotRef.current.radius = lerp(
+            spotRef.current.radius,
+            desiredSpotRadius,
+            Math.min(1, dt * 4.5)
+          );
+          spotRef.current.alpha = lerp(
+            spotRef.current.alpha,
+            desiredSpotAlpha,
+            Math.min(1, dt * 5.0)
+          );
+
+          // Keep pure love-letter ocean in front during 0..3.6s, then sharpen masked portrait
+          // smoothly right underneath as every phrase locks onto its exact pixel (3.6..7.6s)!
+          const portraitOpacity =
+            t < 2.6 ? 0 : clamp((t - 2.6) / 3.1, 0, 1);
+
+          // Subtle scale settle matching the exact final locked framing
+          const revealZoomFactor =
+            t < SWIRL_INTRO_DURATION
+              ? lerp(1.06, 1.0, easeInOutCubic(clamp((t - 2.6) / 3.3, 0, 1)))
+              : 1.0;
+
+          const effectiveZoom = camRef.current.zoom * revealZoomFactor;
+
+          // Compute exact rendered portrait rect so every flying phrase attaches pixel-for-pixel
+          const imgAspect = layers.width / layers.height;
+          const padX = Math.max(0, w * 0.02);
+          const padY = Math.max(0, h * 0.02);
+          let baseW = w - padX * 2;
+          let baseH = baseW / imgAspect;
+          if (baseH > h - padY * 2) {
+            baseH = h - padY * 2;
+            baseW = baseH * imgAspect;
+          }
+          const portDrawW = baseW * effectiveZoom;
+          const portDrawH = baseH * effectiveZoom;
+          const portDrawX = w * 0.5 - camRef.current.x * portDrawW;
+          const portDrawY = h * 0.5 - camRef.current.y * portDrawH;
+
+          renderPortraitWithSpotlight(
+            ctx,
+            layers,
+            w,
+            h,
+            camRef.current.x,
+            camRef.current.y,
+            effectiveZoom,
+            spotRef.current.x,
+            spotRef.current.y,
+            spotRef.current.radius,
+            spotRef.current.alpha,
+            colorModeRef.current,
+            portraitOpacity
+          );
+
+          // Render full-screen pixel-attached swirling love letters converging into the portrait
+          if (t < SWIRL_INTRO_DURATION) {
+            renderSwirlIntro(
+              ctx,
+              swirlRef.current,
+              t,
+              SWIRL_INTRO_DURATION,
+              w,
+              h,
+              dpr,
+              portDrawX,
+              portDrawY,
+              portDrawW,
+              portDrawH
+            );
+          }
+
+          // Subtle cinema edge vignette for deep moody atmosphere
+          const vig = ctx.createRadialGradient(
+            w * 0.5,
+            h * 0.48,
+            Math.min(w, h) * 0.25,
+            w * 0.5,
+            h * 0.5,
+            Math.max(w, h) * 0.72
+          );
+          vig.addColorStop(0, 'rgba(0,0,0,0)');
+          vig.addColorStop(1, 'rgba(0,0,0,0.46)');
+          ctx.fillStyle = vig;
+          ctx.fillRect(0, 0, w, h);
+
+          // Report story state to UI at ~20Hz to keep React renders light
+          if (now - lastUiReportRef.current > 50) {
+            lastUiReportRef.current = now;
+            onStoryStateChange?.({
+              playing: isPlayingRef.current && !storyFinishedRef.current,
+              progress: clamp(t / TOTAL_STORY_DURATION, 0, 1),
+              caption,
+            });
+          }
+        }
+
+        ctx.restore();
+      }
+
+      rafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    rafRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+    };
+  }, [onStoryComplete, onStoryStateChange]);
+
+  // Helper converting viewport pointer into normalized portrait coordinates
+  const screenToPortraitNorm = (clientX: number, clientY: number) => {
+    const layers = layersRef.current;
+    const canvas = canvasRef.current;
+    if (!layers || !canvas) return { nx: 0.5, ny: 0.5 };
+    const rect = canvas.getBoundingClientRect();
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+
+    const { w, h } = viewSizeRef.current;
+    const imgAspect = layers.width / layers.height;
+    const padX = Math.max(0, w * 0.02);
+    const padY = Math.max(0, h * 0.02);
+    let baseW = w - padX * 2;
+    let baseH = baseW / imgAspect;
+    if (baseH > h - padY * 2) {
+      baseH = h - padY * 2;
+      baseW = baseH * imgAspect;
+    }
+
+    const drawW = baseW * camRef.current.zoom;
+    const drawH = baseH * camRef.current.zoom;
+    const drawX = w * 0.5 - camRef.current.x * drawW;
+    const drawY = h * 0.5 - camRef.current.y * drawH;
+
+    return {
+      nx: clamp((px - drawX) / drawW, 0, 1),
+      ny: clamp((py - drawY) / drawH, 0, 1),
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const { nx, ny } = screenToPortraitNorm(e.clientX, e.clientY);
+    pointerRef.current.inside = true;
+    pointerRef.current.normX = nx;
+    pointerRef.current.normY = ny;
+
+    if (pointerRef.current.dragging && camRef.current.zoom > 1.04) {
+      const layers = layersRef.current;
+      if (layers) {
+        const dx = e.clientX - pointerRef.current.lastClientX;
+        const dy = e.clientY - pointerRef.current.lastClientY;
+        const { w, h } = viewSizeRef.current;
+        const sensitivity = 1 / (Math.min(w, h) * camRef.current.zoom * 0.9);
+        targetCamRef.current.x = clamp(
+          targetCamRef.current.x - dx * sensitivity,
+          0.12,
+          0.88
+        );
+        targetCamRef.current.y = clamp(
+          targetCamRef.current.y - dy * sensitivity,
+          0.12,
+          0.88
+        );
+      }
+      pointerRef.current.lastClientX = e.clientX;
+      pointerRef.current.lastClientY = e.clientY;
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const { nx, ny } = screenToPortraitNorm(e.clientX, e.clientY);
+    pointerRef.current.inside = true;
+    pointerRef.current.normX = nx;
+    pointerRef.current.normY = ny;
+    pointerRef.current.dragging = true;
+    pointerRef.current.lastClientX = e.clientX;
+    pointerRef.current.lastClientY = e.clientY;
+  };
+
+  const handlePointerUp = () => {
+    pointerRef.current.dragging = false;
+  };
+
+  const handlePointerLeave = () => {
+    pointerRef.current.inside = false;
+    pointerRef.current.dragging = false;
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (!storyFinishedRef.current && isPlayingRef.current) return;
+    const delta = -e.deltaY * 0.0015;
+    const nextZoom = clamp(targetCamRef.current.zoom + delta, 1.0, 3.2);
+    targetCamRef.current.zoom = nextZoom;
+    if (nextZoom <= 1.03) {
+      targetCamRef.current.x = 0.5;
+      targetCamRef.current.y = 0.48;
+    }
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative h-full w-full overflow-hidden bg-[#050505] select-none touch-none"
+    >
+      <canvas
+        ref={canvasRef}
+        onPointerMove={handlePointerMove}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerLeave}
+        onPointerLeave={handlePointerLeave}
+        onWheel={handleWheel}
+        className="block h-full w-full cursor-crosshair"
+        aria-label="Cinematic micro-text portrait filled with I love you, mi vida, and long-distance love quotes"
+      />
+
+      {loadState === 'error' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#050505] px-6 text-center">
+          <p className="font-display text-2xl italic text-[#fbf8f6]">
+            Unable to load portrait photograph
+          </p>
+          <p className="mt-2 text-sm text-[#fbf8f6]/60">
+            Please refresh the page to try again.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+});

@@ -1,0 +1,486 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ImagePlus,
+  Pause,
+  Play,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  CinematicPortraitStage,
+  type ActiveCaption,
+  type CinematicPortraitHandle,
+} from './components/CinematicPortraitStage';
+import {
+  LONG_DISTANCE_QUOTES,
+  MUSIC_BY_TEXT_MODE,
+  type ColorRevealMode,
+  type TextLayerMode,
+} from './loveContent';
+
+const TEXT_OPTIONS: { value: TextLayerMode; label: string }[] = [
+  { value: 'mivida', label: 'Mi Vida' },
+  { value: 'languages', label: 'Languages' },
+  { value: 'quotes', label: 'Love Lines' },
+];
+
+const COLOR_OPTIONS: { value: ColorRevealMode; label: string }[] = [
+  { value: 'spotlight', label: 'Spotlight' },
+  { value: 'color', label: 'Color' },
+  { value: 'photo', label: 'Photo' },
+];
+
+export default function App() {
+  const stageRef = useRef<CinematicPortraitHandle | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const customUrlRef = useRef<string | null>(null);
+  const userMutedRef = useRef<boolean>(false);
+  const currentTrackRef = useRef<string>(MUSIC_BY_TEXT_MODE.mivida);
+  const [textMode, setTextMode] = useState<TextLayerMode>('mivida');
+  const [colorMode, setColorMode] = useState<ColorRevealMode>('spotlight');
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [storyComplete, setStoryComplete] = useState(false);
+  const [storyProgress, setStoryProgress] = useState(0);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [musicPlaying, setMusicPlaying] = useState(false);
+  const [musicMuted, setMusicMuted] = useState(false);
+
+  const activeTrackSrc = MUSIC_BY_TEXT_MODE[textMode];
+
+  // Caption driven by choreographed story during reel, or rotating LDR quotes in explore mode
+  const [storyCaption, setStoryCaption] = useState<ActiveCaption>({
+    lead: '',
+    accent: '',
+    opacity: 0,
+    inStory: true,
+  });
+  const [quoteIdx, setQuoteIdx] = useState(0);
+
+  // Auto-cycle through all 18 long-distance quotes gently after the story finishes
+  useEffect(() => {
+    if (!storyComplete) return;
+    const timer = window.setInterval(() => {
+      setQuoteIdx((prev) => (prev + 1) % LONG_DISTANCE_QUOTES.length);
+    }, 6200);
+    return () => window.clearInterval(timer);
+  }, [storyComplete]);
+
+  const handleStoryStateChange = useCallback(
+    (state: { playing: boolean; progress: number; caption: ActiveCaption }) => {
+      setStoryProgress(state.progress);
+      setStoryCaption(state.caption);
+    },
+    []
+  );
+
+  // Music plays continuously all the time without pausing when the reel ends
+  const handleStoryComplete = useCallback(() => {
+    setStoryComplete(true);
+    setIsPlaying(false);
+  }, []);
+
+  // Try starting background music immediately; if browser blocks autoplay, unlock on first tap/click
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.volume = 0.55;
+
+    const tryPlay = () => {
+      if (userMutedRef.current) return;
+      audio
+        .play()
+        .then(() => {
+          setMusicPlaying(true);
+          cleanupListeners();
+        })
+        .catch(() => {
+          setMusicPlaying(false);
+        });
+    };
+
+    const cleanupListeners = () => {
+      window.removeEventListener('pointerdown', tryPlay, true);
+      window.removeEventListener('keydown', tryPlay, true);
+    };
+
+    tryPlay();
+    window.addEventListener('pointerdown', tryPlay, { capture: true, passive: true });
+    window.addEventListener('keydown', tryPlay, { capture: true, passive: true });
+
+    return () => {
+      cleanupListeners();
+    };
+  }, []);
+
+  // Switch track seamlessly whenever textMode changes (Mi Vida / Languages / Love Lines)
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const nextSrc = MUSIC_BY_TEXT_MODE[textMode];
+    if (currentTrackRef.current === nextSrc) return;
+    currentTrackRef.current = nextSrc;
+
+    audio.currentTime = 0;
+    if (!userMutedRef.current) {
+      audio
+        .play()
+        .then(() => setMusicPlaying(true))
+        .catch(() => setMusicPlaying(false));
+    }
+  }, [textMode]);
+
+  const handleToggleMusic = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused || musicMuted) {
+      userMutedRef.current = false;
+      audio.muted = false;
+      setMusicMuted(false);
+      audio
+        .play()
+        .then(() => setMusicPlaying(true))
+        .catch(() => setMusicPlaying(false));
+    } else {
+      userMutedRef.current = true;
+      audio.pause();
+      setMusicMuted(true);
+      setMusicPlaying(false);
+    }
+  }, [musicMuted]);
+
+  const handleReplay = useCallback(() => {
+    setStoryComplete(false);
+    setIsPlaying(true);
+    stageRef.current?.replay();
+
+    const audio = audioRef.current;
+    if (audio && !userMutedRef.current && audio.paused) {
+      audio
+        .play()
+        .then(() => setMusicPlaying(true))
+        .catch(() => setMusicPlaying(false));
+    }
+  }, []);
+
+  const handleTogglePlay = useCallback(() => {
+    if (storyComplete) {
+      handleReplay();
+      return;
+    }
+    setIsPlaying((prev) => !prev);
+  }, [storyComplete, handleReplay]);
+
+  const activeExploreQuote = LONG_DISTANCE_QUOTES[quoteIdx];
+  const showingStoryCaption =
+    !storyComplete && storyCaption.inStory && storyCaption.opacity > 0.01;
+  const displayedLead = showingStoryCaption
+    ? storyCaption.lead
+    : activeExploreQuote.lead;
+  const displayedAccent = showingStoryCaption
+    ? storyCaption.accent
+    : activeExploreQuote.accent;
+  const captionOpacity = showingStoryCaption
+    ? storyCaption.opacity
+    : storyComplete
+      ? 1
+      : 0;
+
+  const handleSave = useCallback(() => {
+    stageRef.current?.exportImage(displayedLead, displayedAccent);
+    setSavedNotice(true);
+    window.setTimeout(() => setSavedNotice(false), 1800);
+  }, [displayedLead, displayedAccent]);
+
+  const handleFileChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      if (customUrlRef.current) {
+        URL.revokeObjectURL(customUrlRef.current);
+      }
+      const url = URL.createObjectURL(file);
+      customUrlRef.current = url;
+      setStoryComplete(false);
+      setIsPlaying(true);
+      stageRef.current?.loadCustomImage(url);
+      const audio = audioRef.current;
+      if (audio && !userMutedRef.current && audio.paused) {
+        audio
+          .play()
+          .then(() => setMusicPlaying(true))
+          .catch(() => setMusicPlaying(false));
+      }
+      e.target.value = '';
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (customUrlRef.current) {
+        URL.revokeObjectURL(customUrlRef.current);
+      }
+    };
+  }, []);
+
+  return (
+    <div className="relative h-dvh w-screen overflow-hidden bg-[#050505] text-[#fbf8f6]">
+      {/* Looping background music */}
+      <audio
+        ref={audioRef}
+        src={activeTrackSrc}
+        loop
+        preload="auto"
+        onPlay={() => setMusicPlaying(true)}
+        onPause={() => setMusicPlaying(false)}
+      />
+
+      {/* Subtle hairline story progress along top edge */}
+      {!storyComplete && (
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 z-30 h-[2px] bg-[#fbf8f6]/10"
+          aria-hidden="true"
+        >
+          <div
+            className="h-full bg-[#f29b9f]/85 transition-[width] duration-100 ease-linear"
+            style={{ width: `${Math.round(storyProgress * 100)}%` }}
+          />
+        </div>
+      )}
+
+      {/* Full-viewport cinematic portrait canvas */}
+      <CinematicPortraitStage
+        ref={stageRef}
+        textMode={textMode}
+        colorMode={colorMode}
+        isPlaying={isPlaying}
+        onStoryStateChange={handleStoryStateChange}
+        onStoryComplete={handleStoryComplete}
+      />
+
+      {/* Minimal floating top header */}
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-6 bg-gradient-to-b from-[#050505]/80 via-[#050505]/30 to-transparent px-5 py-4 sm:px-8 sm:py-5">
+        <span className="font-display text-2xl font-medium italic tracking-[0.01em] text-[#fbf8f6] whitespace-nowrap shrink-0">
+          Mi Vida
+        </span>
+
+        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleMusic}
+            aria-label={musicPlaying && !musicMuted ? 'Mute music' : 'Play music'}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#fbf8f6]/14 bg-[#0d0a0c]/65 px-3.5 py-2 text-xs font-medium text-[#fbf8f6]/92 backdrop-blur-md transition-colors hover:border-[#f29b9f]/55 hover:bg-[#f29b9f]/14 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0"
+          >
+            {musicPlaying && !musicMuted ? (
+              <Volume2 className="h-3.5 w-3.5 text-[#f29b9f]" aria-hidden="true" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5 text-[#fbf8f6]/70" aria-hidden="true" />
+            )}
+            <span>
+              {musicPlaying && !musicMuted ? 'Sound On' : musicMuted ? 'Muted' : 'Play Music'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleReplay}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#fbf8f6]/14 bg-[#0d0a0c]/65 px-3.5 py-2 text-xs font-medium text-[#fbf8f6]/92 backdrop-blur-md transition-colors hover:border-[#f29b9f]/55 hover:bg-[#f29b9f]/14 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-[#fbf8f6]/85" aria-hidden="true" />
+            <span>Replay</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Bottom floating reel caption + single-line control dock */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2.5 bg-gradient-to-t from-[#050505]/92 via-[#050505]/50 to-transparent px-4 pt-12 pb-4 sm:gap-3 sm:px-6 sm:pb-5">
+        {/* Always-visible stylish signature above the quotes */}
+        <div className="flex items-center justify-center gap-3 drop-shadow-[0_2px_14px_rgba(0,0,0,0.95)]">
+          <span
+            className="h-px w-7 bg-gradient-to-r from-transparent to-[#f29b9f]/60 sm:w-12"
+            aria-hidden="true"
+          />
+          <p className="flex items-baseline gap-1.5 whitespace-nowrap">
+            <span className="font-display text-base italic font-medium tracking-[0.05em] text-[#fbf8f6]/88 sm:text-lg">
+              Your Person:
+            </span>
+            <span className="bg-gradient-to-r from-[#f7d06b] via-[#f29b9f] to-[#ff9d7e] bg-clip-text text-sm font-semibold tracking-[0.09em] text-transparent drop-shadow-[0_0_16px_rgba(242,155,159,0.55)] sm:text-base">
+              卩sч匚hoti匚
+            </span>
+          </p>
+          <span
+            className="h-px w-7 bg-gradient-to-l from-transparent to-[#f29b9f]/60 sm:w-12"
+            aria-hidden="true"
+          />
+        </div>
+
+        {/* Iconic video-style floating italic caption */}
+        <div
+          className="flex min-h-[3.2rem] max-w-3xl items-center justify-center gap-3 text-center transition-opacity duration-300"
+          style={{ opacity: captionOpacity }}
+          aria-live="polite"
+        >
+          {storyComplete && (
+            <button
+              type="button"
+              onClick={() =>
+                setQuoteIdx(
+                  (prev) =>
+                    (prev - 1 + LONG_DISTANCE_QUOTES.length) %
+                    LONG_DISTANCE_QUOTES.length
+                )
+              }
+              aria-label="Previous love quote"
+              className="pointer-events-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#fbf8f6]/55 transition-colors hover:bg-[#fbf8f6]/10 hover:text-[#fbf8f6] focus-visible:outline-2 focus-visible:outline-[#f29b9f]"
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+
+          <p
+            className="font-display text-balance text-[clamp(1.55rem,3.6vw,2.75rem)] font-medium italic leading-[1.15] tracking-[-0.01em] text-[#fbf8f6] drop-shadow-[0_2px_18px_rgba(0,0,0,0.95)]"
+          >
+            {displayedLead}
+            <span className="text-[#f29b9f]">{displayedAccent}</span>
+          </p>
+
+          {storyComplete && (
+            <button
+              type="button"
+              onClick={() =>
+                setQuoteIdx((prev) => (prev + 1) % LONG_DISTANCE_QUOTES.length)
+              }
+              aria-label="Next love quote"
+              className="pointer-events-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#fbf8f6]/55 transition-colors hover:bg-[#fbf8f6]/10 hover:text-[#fbf8f6] focus-visible:outline-2 focus-visible:outline-[#f29b9f]"
+            >
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        {/* Quiet poetic whisper line in explore mode */}
+        {storyComplete && (
+          <p className="max-w-lg text-center text-xs tracking-[0.01em] text-[#fbf8f6]/60">
+            Move cursor to shine color through the letters · scroll to zoom
+          </p>
+        )}
+
+        {/* Single-line minimal bottom control bar */}
+        <nav
+          aria-label="Portrait controls"
+          className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-[#fbf8f6]/12 bg-[#0d0a0c]/82 p-1.5 backdrop-blur-md no-scrollbar"
+        >
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#f29b9f]/16 px-3 py-1.5 text-xs font-medium text-[#fbf8f6] transition-colors hover:bg-[#f29b9f]/28 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0"
+          >
+            {storyComplete || !isPlaying ? (
+              <Play className="h-3.5 w-3.5 text-[#f29b9f]" aria-hidden="true" />
+            ) : (
+              <Pause className="h-3.5 w-3.5 text-[#f29b9f]" aria-hidden="true" />
+            )}
+            <span>{storyComplete ? 'Play Reel' : isPlaying ? 'Pause' : 'Play'}</span>
+          </button>
+
+          <span
+            className="mx-1 h-5 w-px bg-[#fbf8f6]/14 shrink-0"
+            aria-hidden="true"
+          />
+
+          <div
+            role="group"
+            aria-label="Text layer"
+            className="flex items-center gap-0.5 shrink-0"
+          >
+            {TEXT_OPTIONS.map((opt) => {
+              const active = textMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setTextMode(opt.value)}
+                  aria-pressed={active}
+                  className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-[#fbf8f6]/18 text-[#fbf8f6]'
+                      : 'text-[#fbf8f6]/68 hover:bg-[#fbf8f6]/8 hover:text-[#fbf8f6]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <span
+            className="mx-1 h-5 w-px bg-[#fbf8f6]/14 shrink-0"
+            aria-hidden="true"
+          />
+
+          <div
+            role="group"
+            aria-label="Color style"
+            className="flex items-center gap-0.5 shrink-0"
+          >
+            {COLOR_OPTIONS.map((opt) => {
+              const active = colorMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setColorMode(opt.value)}
+                  aria-pressed={active}
+                  className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-[#fbf8f6]/18 text-[#fbf8f6]'
+                      : 'text-[#fbf8f6]/68 hover:bg-[#fbf8f6]/8 hover:text-[#fbf8f6]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <span
+            className="mx-1 h-5 w-px bg-[#fbf8f6]/14 shrink-0"
+            aria-hidden="true"
+          />
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleFileChange}
+            className="hidden"
+            aria-label="Choose portrait photograph"
+          />
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[#fbf8f6]/80 transition-colors hover:bg-[#fbf8f6]/10 hover:text-[#fbf8f6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0"
+          >
+            <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Upload</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSave}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[#fbf8f6]/80 transition-colors hover:bg-[#fbf8f6]/10 hover:text-[#fbf8f6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f29b9f] whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{savedNotice ? 'Saved' : 'Save'}</span>
+          </button>
+        </nav>
+      </div>
+    </div>
+  );
+}

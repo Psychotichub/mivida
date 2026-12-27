@@ -1,0 +1,786 @@
+import {
+  MICRO_TEXT_BANKS,
+  MULTILINGUAL_LOVE_WALL,
+  type ColorRevealMode,
+  type TextLayerMode,
+} from './loveContent';
+
+export interface MaskedPortraitLayers {
+  width: number;
+  height: number;
+  monoCanvas: HTMLCanvasElement;
+  colorCanvas: HTMLCanvasElement;
+  rawCanvas: HTMLCanvasElement;
+}
+
+export interface SwirlPhraseParticle {
+  text: string;
+  isItalic: boolean;
+  // Exact normalized pixel position inside the portrait box [0..1]
+  targetNx: number;
+  targetNy: number;
+  // Full-screen starting position in normalized viewport space [-0.08..1.08]
+  startVx: number;
+  startVy: number;
+  // Gentle orbital drift parameters during the opening ocean phase
+  swirlAngle: number;
+  swirlRadius: number;
+  turns: number;
+  startRot: number;
+  // Font sizing from lush full-screen start down to razor-sharp target micro-line
+  startSize: number;
+  endSize: number;
+  // Wave arrival timing (seconds)
+  delay: number;
+  duration: number;
+  // Vibrant opening color -> exact sampled portrait pixel color
+  startR: number;
+  startG: number;
+  startB: number;
+  endR: number;
+  endG: number;
+  endB: number;
+  lum: number;
+}
+
+function seededRandom(seed: number): number {
+  const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+function clampByte(n: number): number {
+  return n < 0 ? 0 : n > 255 ? 255 : Math.round(n);
+}
+
+/**
+ * Generates razor-sharp edge-to-edge micro-text buffers masked by calibrated
+ * monochrome silver & full-color versions of the portrait (matching the
+ * crisp photographic micro-typography look in the reference video).
+ */
+export function buildMaskedPortraitLayers(
+  img: HTMLImageElement,
+  textMode: TextLayerMode
+): MaskedPortraitLayers {
+  // Smartly scale longest side to crisp Full-HD dimensions for both vertical 9:16 and landscape photos
+  const natW = Math.max(1, img.naturalWidth);
+  const natH = Math.max(1, img.naturalHeight);
+  const isVertical = natH > natW;
+  const aspect = natH / natW;
+  const width = isVertical ? 1080 : 1632;
+  const height = Math.round(width * aspect);
+
+  // 1. Build pure white dense micro-text canvas
+  const textMask = document.createElement('canvas');
+  textMask.width = width;
+  textMask.height = height;
+  const tctx = textMask.getContext('2d');
+
+  if (tctx) {
+    tctx.clearRect(0, 0, width, height);
+    tctx.fillStyle = '#ffffff';
+    tctx.textBaseline = 'top';
+    tctx.textAlign = 'left';
+
+    const phrases = MICRO_TEXT_BANKS[textMode];
+    // Ultra-fine crisp micro-text dimensions scaled harmoniously for portrait vs landscape
+    const fontSize = isVertical
+      ? textMode === 'quotes'
+        ? 9.2
+        : 8.8
+      : textMode === 'quotes'
+        ? 9.6
+        : 9.4;
+    const lineHeight = isVertical ? 9.6 : 10.0;
+    const sep = '   ';
+
+    // Stagger rows organically so edges blend naturally with zero repeating stripes
+    let rowIdx = 0;
+    let phraseCursor = 0;
+
+    for (let y = -2; y < height + lineHeight; y += lineHeight) {
+      let x = -((rowIdx * 53) % 160);
+      while (x < width + 60) {
+        const phrase = phrases[phraseCursor % phrases.length];
+        const isItalic =
+          phrase.toLowerCase().includes('mi vida') ||
+          phrase.toLowerCase().includes('je t') ||
+          phrase.toLowerCase().includes('ti amo') ||
+          phrase.toLowerCase().includes('mahal');
+
+        if (isItalic) {
+          tctx.font = `italic 600 ${fontSize + 0.8}px "Cormorant Garamond", Georgia, serif`;
+        } else {
+          tctx.font = `600 ${fontSize - 0.6}px "Plus Jakarta Sans", system-ui, sans-serif`;
+        }
+
+        const chunk = phrase + sep;
+        tctx.fillText(chunk, x, y);
+        x += tctx.measureText(chunk).width;
+        phraseCursor += 1 + (rowIdx % 2 === 0 ? 0 : 0);
+      }
+      // Offset starting phrase per row for organic tapestry variation
+      phraseCursor = (phraseCursor + 3 + (rowIdx % 5)) % phrases.length;
+      rowIdx += 1;
+    }
+  }
+
+  // 2. Sample & calibrate source image into raw, silver-monochrome, and rich color buffers
+  const rawCanvas = document.createElement('canvas');
+  rawCanvas.width = width;
+  rawCanvas.height = height;
+  const rctx = rawCanvas.getContext('2d');
+  if (rctx) {
+    rctx.imageSmoothingEnabled = true;
+    rctx.imageSmoothingQuality = 'high';
+    rctx.drawImage(img, 0, 0, width, height);
+  }
+
+  // Create calibrated pixel buffers at half-res first for blazing-fast load, then upscale smoothly
+  const calW = Math.min(820, width);
+  const calH = Math.round(calW * aspect);
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = calW;
+  sampleCanvas.height = calH;
+  const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+  const grayImgCanvas = document.createElement('canvas');
+  grayImgCanvas.width = calW;
+  grayImgCanvas.height = calH;
+  const gctx = grayImgCanvas.getContext('2d');
+
+  const colorImgCanvas = document.createElement('canvas');
+  colorImgCanvas.width = calW;
+  colorImgCanvas.height = calH;
+  const cctx = colorImgCanvas.getContext('2d');
+
+  if (sctx && gctx && cctx) {
+    sctx.drawImage(img, 0, 0, calW, calH);
+    const src = sctx.getImageData(0, 0, calW, calH);
+    const grayOut = gctx.createImageData(calW, calH);
+    const colorOut = cctx.createImageData(calW, calH);
+
+    const sd = src.data;
+    const gd = grayOut.data;
+    const cd = colorOut.data;
+
+    for (let i = 0; i < sd.length; i += 4) {
+      const r0 = sd[i] / 255;
+      const g0 = sd[i + 1] / 255;
+      const b0 = sd[i + 2] / 255;
+
+      // Photographic monochrome silver-halide calibration (crisp ivory skin, dark sculptural hair)
+      let lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+      lum = Math.pow(lum, 0.88);
+      lum = (lum - 0.44) * 1.28 + 0.48;
+      // Keep deep black shadows faintly legible as whisper-gray letters so typography runs edge-to-edge
+      lum = Math.max(0.11, Math.min(1.0, lum));
+      const silverR = clampByte(lum * 255 * 1.0);
+      const silverG = clampByte(lum * 255 * 0.99);
+      const silverB = clampByte(lum * 255 * 0.98);
+
+      gd[i] = silverR;
+      gd[i + 1] = silverG;
+      gd[i + 2] = silverB;
+      gd[i + 3] = 255;
+
+      // Rich warm color calibration for spotlight reveal (so lips, skin, eyes & white flowers glow!)
+      let cr = Math.pow(r0, 0.82);
+      let cg = Math.pow(g0, 0.82);
+      let cb = Math.pow(b0, 0.82);
+      cr = (cr - 0.48) * 1.18 + 0.5;
+      cg = (cg - 0.48) * 1.18 + 0.5;
+      cb = (cb - 0.48) * 1.18 + 0.5;
+      const cl = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+      const sat = 1.42;
+      cr = cl + (cr - cl) * sat;
+      cg = cl + (cg - cl) * sat;
+      cb = cl + (cb - cl) * sat;
+      // Subtle floor so hair letters remain visible inside spotlight
+      const floor = 0.14;
+      cd[i] = clampByte(Math.max(floor, cr) * 255 * 1.05);
+      cd[i + 1] = clampByte(Math.max(floor * 0.92, cg) * 255 * 0.99);
+      cd[i + 2] = clampByte(Math.max(floor * 0.92, cb) * 255 * 0.96);
+      cd[i + 3] = 255;
+    }
+
+    gctx.putImageData(grayOut, 0, 0);
+    cctx.putImageData(colorOut, 0, 0);
+  }
+
+  // 3. Mask the silver & color photo layers precisely onto the white micro-text mask
+  const monoCanvas = document.createElement('canvas');
+  monoCanvas.width = width;
+  monoCanvas.height = height;
+  const mctx = monoCanvas.getContext('2d');
+  if (mctx) {
+    mctx.fillStyle = '#050505';
+    mctx.fillRect(0, 0, width, height);
+
+    const masked = document.createElement('canvas');
+    masked.width = width;
+    masked.height = height;
+    const xctx = masked.getContext('2d');
+    if (xctx) {
+      xctx.drawImage(textMask, 0, 0);
+      xctx.globalCompositeOperation = 'source-in';
+      xctx.imageSmoothingEnabled = true;
+      xctx.imageSmoothingQuality = 'high';
+      xctx.drawImage(grayImgCanvas, 0, 0, width, height);
+
+      // Tiny whisper of the underlying monochrome photo for velvety depth (gives the exact reel glow)
+      mctx.globalAlpha = 0.16;
+      mctx.drawImage(grayImgCanvas, 0, 0, width, height);
+      mctx.globalAlpha = 1;
+      mctx.drawImage(masked, 0, 0);
+    }
+  }
+
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = width;
+  colorCanvas.height = height;
+  const kctx = colorCanvas.getContext('2d');
+  if (kctx) {
+    kctx.clearRect(0, 0, width, height);
+    const maskedColor = document.createElement('canvas');
+    maskedColor.width = width;
+    maskedColor.height = height;
+    const yctx = maskedColor.getContext('2d');
+    if (yctx) {
+      yctx.drawImage(textMask, 0, 0);
+      yctx.globalCompositeOperation = 'source-in';
+      yctx.imageSmoothingEnabled = true;
+      yctx.imageSmoothingQuality = 'high';
+      yctx.drawImage(colorImgCanvas, 0, 0, width, height);
+
+      // Soft warm color bloom undertone inside the spotlight (mirrors the reel's glowing rose-gold lips/eyes)
+      kctx.globalAlpha = 0.34;
+      kctx.drawImage(colorImgCanvas, 0, 0, width, height);
+      kctx.globalAlpha = 1;
+      kctx.drawImage(maskedColor, 0, 0);
+    }
+  }
+
+  return {
+    width,
+    height,
+    monoCanvas,
+    colorCanvas,
+    rawCanvas,
+  };
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const num = parseInt(clean, 16);
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+/**
+ * Generates ~512 full-screen love-letter phrases blanketing the entire viewport
+ * at t=0, each attached directly to an exact (nx, ny) pixel coordinate and
+ * sampled luminance of the portrait. Uses a balanced count & generous readable
+ * scale so every frame runs silky-smooth at 60-120fps.
+ */
+export function buildSwirlParticles(
+  img?: HTMLImageElement | null,
+  textMode: TextLayerMode = 'mivida'
+): SwirlPhraseParticle[] {
+  const isVert =
+    img && img.naturalWidth > 0 && img.naturalHeight > img.naturalWidth;
+  const cols = isVert ? 12 : 16;
+  const rows = isVert ? 42 : 32;
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = cols;
+  sampleCanvas.height = rows;
+  const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+  let pixels: Uint8ClampedArray | null = null;
+
+  if (img && img.naturalWidth > 0 && sctx) {
+    sctx.imageSmoothingEnabled = true;
+    sctx.imageSmoothingQuality = 'high';
+    sctx.drawImage(img, 0, 0, cols, rows);
+    pixels = sctx.getImageData(0, 0, cols, rows).data;
+  }
+
+  const pool =
+    textMode === 'quotes'
+      ? [
+          ...MICRO_TEXT_BANKS.quotes.map((t, i) => ({
+            text: t.length > 22 ? t.split(' ').slice(0, 3).join(' ') : t,
+            color: MULTILINGUAL_LOVE_WALL[i % MULTILINGUAL_LOVE_WALL.length].color,
+            isItalic: i % 2 === 1,
+          })),
+        ]
+      : textMode === 'mivida'
+        ? [
+            { text: 'I love you', color: '#f7d06b', isItalic: false },
+            { text: 'mi vida', color: '#f28fa3', isItalic: true },
+            { text: 'i love you', color: '#ff9d7e', isItalic: false },
+            { text: 'Mi Vida', color: '#cbb0f8', isItalic: true },
+            { text: 'I love you', color: '#f5b870', isItalic: false },
+            { text: 'mi vida', color: '#ef86a4', isItalic: true },
+          ]
+        : MULTILINGUAL_LOVE_WALL;
+
+  const particles: SwirlPhraseParticle[] = [];
+
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      const idx = row * cols + col;
+      const r1 = seededRandom(idx * 1.37 + 0.19);
+      const r2 = seededRandom(idx * 2.91 + 0.73);
+      const r3 = seededRandom(idx * 4.17 + 1.41);
+      const r4 = seededRandom(idx * 6.03 + 2.09);
+
+      const item = pool[(idx + Math.floor(r1 * pool.length)) % pool.length];
+      const [startR, startG, startB] = hexToRgb(item.color);
+
+      const targetNx = (col + 0.5) / cols;
+      const targetNy = (row + 0.5) / rows;
+
+      let lum = 0.55;
+      if (pixels) {
+        const pIdx = idx * 4;
+        const r0 = pixels[pIdx] / 255;
+        const g0 = pixels[pIdx + 1] / 255;
+        const b0 = pixels[pIdx + 2] / 255;
+        let l = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+        l = Math.pow(l, 0.86);
+        l = (l - 0.44) * 1.3 + 0.48;
+        lum = Math.max(0.14, Math.min(1.0, l));
+      }
+
+      const endR = clampByte(lum * 255 * 1.0);
+      const endG = clampByte(lum * 255 * 0.99);
+      const endB = clampByte(lum * 255 * 0.97);
+
+      // Full-viewport edge-to-edge starting distribution
+      const startVx = -0.05 + ((col + (r1 - 0.5) * 1.8) / cols) * 1.1;
+      const startVy = -0.05 + ((row + (r2 - 0.5) * 2.0) / rows) * 1.1;
+
+      const distFromFace = Math.hypot(targetNx - 0.56, (targetNy - 0.4) * 0.85);
+      // Staggered organic wave so outer letters glide inward first and her face locks in last
+      const delay = 0.28 + (1 - Math.min(1, distFromFace * 1.3)) * 0.9 + r3 * 0.85;
+      const duration = 2.5 + r4 * 0.8;
+
+      const arm = idx % 3;
+      const swirlAngle =
+        (arm * Math.PI * 2) / 3 + distFromFace * 3.8 + (r2 - 0.5) * 1.2;
+      const swirlRadius = 0.08 + r1 * 0.24;
+      const turns = 0.42 + r3 * 0.48;
+      const startRot = (r4 - 0.5) * 0.42;
+
+      const startSize = 16 + Math.round(r2 * 14);
+      const endSize = 10.0 + lum * 2.2;
+
+      particles.push({
+        text: item.text,
+        isItalic: Boolean(item.isItalic),
+        targetNx,
+        targetNy,
+        startVx,
+        startVy,
+        swirlAngle,
+        swirlRadius,
+        turns,
+        startRot,
+        startSize,
+        endSize,
+        delay,
+        duration,
+        startR,
+        startG,
+        startB,
+        endR,
+        endG,
+        endB,
+        lum,
+      });
+    }
+  }
+
+  return particles;
+}
+
+// C2-continuous smootherstep: zero velocity AND zero acceleration at start and end (zero jerk!)
+function smootherstep(t: number): number {
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+// Constant GPU-cached font size for both passes so browser NEVER re-rasterizes fonts per particle!
+const BASE_SWIRL_FONT_PX = 24;
+
+/**
+ * Renders the full-screen love-letter ocean swirling smoothly and attaching
+ * onto every exact pixel coordinate of the portrait rectangle at 60-120fps.
+ */
+export function renderSwirlIntro(
+  ctx: CanvasRenderingContext2D,
+  particles: SwirlPhraseParticle[],
+  elapsed: number,
+  totalIntroDuration: number,
+  viewW: number,
+  viewH: number,
+  dpr: number,
+  portDrawX: number,
+  portDrawY: number,
+  portDrawW: number,
+  portDrawH: number
+): void {
+  const minDim = Math.min(viewW, viewH);
+
+  // Soft warm ambient halo breathing behind the opening letter ocean
+  const haloFade = Math.max(0, 1 - elapsed / (totalIntroDuration * 0.78));
+  if (haloFade > 0.01) {
+    const grad = ctx.createRadialGradient(
+      viewW * 0.5,
+      viewH * 0.48,
+      0,
+      viewW * 0.5,
+      viewH * 0.48,
+      minDim * 0.62
+    );
+    grad.addColorStop(0, `rgba(242, 143, 163, ${(0.17 * haloFade).toFixed(3)})`);
+    grad.addColorStop(0.55, `rgba(247, 208, 107, ${(0.065 * haloFade).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(5, 5, 5, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, viewW, viewH);
+  }
+
+  // Smooth C2 handoff fade as razor-sharp masked layer underneath locks in
+  const handoffStart = totalIntroDuration - 1.25;
+  const handoffRaw =
+    elapsed > handoffStart
+      ? Math.max(0, 1 - (elapsed - handoffStart) / 1.25)
+      : 1;
+  const handoffFade = smootherstep(handoffRaw);
+  if (handoffFade <= 0.004) return;
+
+  const enterAlpha = smootherstep(Math.min(1, elapsed / 0.85));
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Only 2 font switches TOTAL per frame -> 100% GPU glyph cache hit rate!
+  for (let pass = 0; pass < 2; pass += 1) {
+    const wantItalic = pass === 1;
+    ctx.font = wantItalic
+      ? `italic 600 ${BASE_SWIRL_FONT_PX}px "Cormorant Garamond", Georgia, serif`
+      : `600 ${BASE_SWIRL_FONT_PX}px "Cormorant Garamond", Georgia, serif`;
+
+    for (let i = 0; i < particles.length; i += 1) {
+      const p = particles[i];
+      if (p.isItalic !== wantItalic) continue;
+
+      const rawT =
+        elapsed <= p.delay
+          ? 0
+          : elapsed >= p.delay + p.duration
+            ? 1
+            : (elapsed - p.delay) / p.duration;
+
+      const ePos = smootherstep(rawT);
+      const remain = 1 - ePos;
+
+      // Continuous ocean drift that smoothly damps to zero as letter approaches target pixel
+      const driftAmp = remain * remain * p.swirlRadius * minDim * 0.16;
+      const driftPhase = elapsed * 0.78 + p.swirlAngle;
+      const sx = p.startVx * viewW + Math.sin(driftPhase) * driftAmp;
+      const sy = p.startVy * viewH + Math.cos(driftPhase * 0.86) * driftAmp * 0.85;
+
+      const tx = portDrawX + p.targetNx * portDrawW;
+      const ty = portDrawY + p.targetNy * portDrawH;
+
+      // Silky sinusoidal spiral curve — zero kink at any point on the trajectory
+      const swirlBell = Math.sin(ePos * Math.PI);
+      const swirlAmp = swirlBell * swirlBell * p.swirlRadius * minDim * 0.42;
+      const arcAngle = p.swirlAngle + ePos * Math.PI * 2 * p.turns;
+
+      const x = sx + (tx - sx) * ePos + Math.cos(arcAngle) * swirlAmp;
+      const y = sy + (ty - sy) * ePos + Math.sin(arcAngle) * swirlAmp * 0.74;
+
+      // Smooth color transition from vibrant phrase tint -> exact sampled portrait pixel shade
+      const colorMix = ePos;
+      const r = Math.round(p.startR + (p.endR - p.startR) * colorMix);
+      const g = Math.round(p.startG + (p.endG - p.startG) * colorMix);
+      const b = Math.round(p.startB + (p.endB - p.startB) * colorMix);
+
+      const scale =
+        (p.startSize + (p.endSize - p.startSize) * ePos) / BASE_SWIRL_FONT_PX;
+      const rot = p.startRot * remain;
+
+      const settledAlpha = 0.28 + p.lum * 0.72;
+      const alpha =
+        enterAlpha *
+        handoffFade *
+        (0.78 * remain + settledAlpha * ePos);
+
+      if (alpha <= 0.02) continue;
+
+      // Direct 2D affine matrix transform — zero save/restore stack overhead!
+      const cos = Math.cos(rot) * scale * dpr;
+      const sin = Math.sin(rot) * scale * dpr;
+      ctx.setTransform(cos, sin, -sin, cos, x * dpr, y * dpr);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillText(p.text, 0, 0);
+    }
+  }
+
+  // Restore clean DPR transform for subsequent layers
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.globalAlpha = 1;
+}
+
+let reusableSpotCanvas: HTMLCanvasElement | null = null;
+
+function drawFeatheredColorSpotlight(
+  ctx: CanvasRenderingContext2D,
+  layers: MaskedPortraitLayers,
+  drawX: number,
+  drawY: number,
+  drawW: number,
+  drawH: number,
+  spotX: number,
+  spotY: number,
+  spotRadiusNorm: number,
+  spotAlpha: number
+): void {
+  const sx = drawX + spotX * drawW;
+  const sy = drawY + spotY * drawH;
+  const sr = spotRadiusNorm * drawW;
+  const size = Math.min(1024, Math.max(96, Math.ceil(sr * 2.1)));
+
+  if (!reusableSpotCanvas) {
+    reusableSpotCanvas = document.createElement('canvas');
+  }
+  if (
+    reusableSpotCanvas.width !== size ||
+    reusableSpotCanvas.height !== size
+  ) {
+    reusableSpotCanvas.width = size;
+    reusableSpotCanvas.height = size;
+  }
+
+  const sctx = reusableSpotCanvas.getContext('2d');
+  if (!sctx) return;
+
+  sctx.clearRect(0, 0, size, size);
+  const half = size * 0.5;
+  const scaleX = layers.width / drawW;
+  const scaleY = layers.height / drawH;
+
+  // Compute safe overlapping source region inside layers.colorCanvas
+  const idealSrcX = spotX * layers.width - half * scaleX;
+  const idealSrcY = spotY * layers.height - half * scaleY;
+  const idealSrcW = size * scaleX;
+  const idealSrcH = size * scaleY;
+
+  const srcX = Math.max(0, idealSrcX);
+  const srcY = Math.max(0, idealSrcY);
+  const srcRight = Math.min(layers.width, idealSrcX + idealSrcW);
+  const srcBottom = Math.min(layers.height, idealSrcY + idealSrcH);
+  const srcW = srcRight - srcX;
+  const srcH = srcBottom - srcY;
+
+  if (srcW <= 1 || srcH <= 1) return;
+
+  const dstX = (srcX - idealSrcX) / scaleX;
+  const dstY = (srcY - idealSrcY) / scaleY;
+  const dstW = srcW / scaleX;
+  const dstH = srcH / scaleY;
+
+  sctx.globalCompositeOperation = 'source-over';
+  sctx.drawImage(
+    layers.colorCanvas,
+    srcX,
+    srcY,
+    srcW,
+    srcH,
+    dstX,
+    dstY,
+    dstW,
+    dstH
+  );
+
+  // Feather edges smoothly with radial destination-in gradient
+  sctx.globalCompositeOperation = 'destination-in';
+  const grad = sctx.createRadialGradient(half, half, sr * 0.12, half, half, sr);
+  grad.addColorStop(0, `rgba(255, 255, 255, ${spotAlpha.toFixed(3)})`);
+  grad.addColorStop(0.45, `rgba(255, 255, 255, ${(spotAlpha * 0.86).toFixed(3)})`);
+  grad.addColorStop(0.76, `rgba(255, 255, 255, ${(spotAlpha * 0.34).toFixed(3)})`);
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  sctx.fillStyle = grad;
+  sctx.fillRect(0, 0, size, size);
+
+  ctx.drawImage(reusableSpotCanvas, sx - half, sy - half);
+}
+
+/**
+ * Draws the portrait frame with camera zoom/pan and optional feathered color spotlight
+ * blooming cleanly through the micro-text (exact signature look of the video).
+ */
+export function renderPortraitWithSpotlight(
+  ctx: CanvasRenderingContext2D,
+  layers: MaskedPortraitLayers,
+  viewW: number,
+  viewH: number,
+  cameraX: number, // normalized portrait focus X
+  cameraY: number, // normalized portrait focus Y
+  zoom: number,
+  spotX: number, // normalized portrait spotlight center X
+  spotY: number, // normalized portrait spotlight center Y
+  spotRadiusNorm: number, // relative to portrait width
+  spotAlpha: number,
+  colorMode: ColorRevealMode,
+  portraitOpacity: number
+): void {
+  if (portraitOpacity <= 0.005) return;
+
+  const imgAspect = layers.width / layers.height;
+  // Base fit covers generously with clean dark margins at zoom = 1
+  const padX = Math.max(0, viewW * 0.02);
+  const padY = Math.max(0, viewH * 0.02);
+  const availW = viewW - padX * 2;
+  const availH = viewH - padY * 2;
+
+  let baseW = availW;
+  let baseH = baseW / imgAspect;
+  if (baseH > availH) {
+    baseH = availH;
+    baseW = baseH * imgAspect;
+  }
+
+  // Slight overscan fill when zoomed in so edges stay rich edge-to-edge
+  const drawW = baseW * zoom;
+  const drawH = baseH * zoom;
+  const drawX = viewW * 0.5 - cameraX * drawW;
+  const drawY = viewH * 0.5 - cameraY * drawH;
+
+  ctx.save();
+  ctx.globalAlpha = portraitOpacity;
+
+  if (colorMode === 'photo') {
+    ctx.drawImage(layers.rawCanvas, drawX, drawY, drawW, drawH);
+    ctx.restore();
+    return;
+  }
+
+  if (colorMode === 'color') {
+    ctx.drawImage(layers.colorCanvas, drawX, drawY, drawW, drawH);
+    ctx.restore();
+    return;
+  }
+
+  // Classic Video Look: Silver Monochrome micro-text portrait base
+  ctx.drawImage(layers.monoCanvas, drawX, drawY, drawW, drawH);
+
+  // Feathered glowing true-color spotlight bloom through the micro-text
+  if (spotAlpha > 0.01 && spotRadiusNorm > 0.01) {
+    drawFeatheredColorSpotlight(
+      ctx,
+      layers,
+      drawX,
+      drawY,
+      drawW,
+      drawH,
+      spotX,
+      spotY,
+      spotRadiusNorm,
+      spotAlpha
+    );
+  }
+
+  ctx.restore();
+}
+
+export function exportCinematicPortraitPNG(
+  layers: MaskedPortraitLayers,
+  colorMode: ColorRevealMode,
+  captionLead: string,
+  captionAccent: string
+): void {
+  const isVertical = layers.height > layers.width;
+  const outW = isVertical ? 1440 : 2400;
+  const outH = isVertical ? 2360 : 1960;
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.fillStyle = '#050505';
+  ctx.fillRect(0, 0, outW, outH);
+
+  const portW = isVertical ? 1224 : 2160;
+  const portH = Math.round(portW * (layers.height / layers.width));
+  const px = Math.round((outW - portW) / 2);
+  const py = isVertical ? 76 : 90;
+
+  if (colorMode === 'photo') {
+    ctx.drawImage(layers.rawCanvas, px, py, portW, portH);
+  } else if (colorMode === 'color') {
+    ctx.drawImage(layers.colorCanvas, px, py, portW, portH);
+  } else {
+    // Classic video-style poster: silver micro-text + soft warm color spotlight over her eyes & face
+    ctx.drawImage(layers.monoCanvas, px, py, portW, portH);
+
+    const spotNx = isVertical ? 0.56 : 0.6;
+    const spotNy = isVertical ? 0.34 : 0.38;
+    const sx = px + spotNx * portW;
+    const sy = py + spotNy * portH;
+    const sr = (isVertical ? 0.38 : 0.28) * portW;
+    const spotC = document.createElement('canvas');
+    spotC.width = Math.round(sr * 2);
+    spotC.height = Math.round(sr * 2);
+    const sctx = spotC.getContext('2d');
+    if (sctx) {
+      const scaleX = layers.width / portW;
+      const scaleY = layers.height / portH;
+      const srcX = Math.max(0, spotNx * layers.width - sr * scaleX);
+      const srcY = Math.max(0, spotNy * layers.height - sr * scaleY);
+      const srcW = Math.min(layers.width - srcX, sr * 2 * scaleX);
+      const srcH = Math.min(layers.height - srcY, sr * 2 * scaleY);
+      const dstX = (srcX - (spotNx * layers.width - sr * scaleX)) / scaleX;
+      const dstY = (srcY - (spotNy * layers.height - sr * scaleY)) / scaleY;
+      sctx.drawImage(
+        layers.colorCanvas,
+        srcX,
+        srcY,
+        srcW,
+        srcH,
+        dstX,
+        dstY,
+        srcW / scaleX,
+        srcH / scaleY
+      );
+      sctx.globalCompositeOperation = 'destination-in';
+      const g = sctx.createRadialGradient(sr, sr, sr * 0.14, sr, sr, sr);
+      g.addColorStop(0, 'rgba(255,255,255,0.92)');
+      g.addColorStop(0.55, 'rgba(255,255,255,0.5)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      sctx.fillStyle = g;
+      sctx.fillRect(0, 0, spotC.width, spotC.height);
+      ctx.drawImage(spotC, sx - sr, sy - sr);
+    }
+  }
+
+  // Editorial caption underneath
+  ctx.textBaseline = 'middle';
+  ctx.font = `italic 500 ${isVertical ? 46 : 54}px "Cormorant Garamond", Georgia, serif`;
+  const leadW = ctx.measureText(captionLead).width;
+  const accentW = ctx.measureText(captionAccent).width;
+  const startX = outW * 0.5 - (leadW + accentW) * 0.5;
+  const cy = isVertical ? outH - 82 : outH - 110;
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fbf8f6';
+  ctx.fillText(captionLead, startX, cy);
+  ctx.fillStyle = '#f29b9f';
+  ctx.fillText(captionAccent, startX + leadW, cy);
+
+  const link = document.createElement('a');
+  link.download = 'mi-vida-love-letter-portrait.png';
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+}

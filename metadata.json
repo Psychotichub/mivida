@@ -1,0 +1,6 @@
+{
+  "name": "Mi Vida — Typographic Portrait",
+  "description": "An interactive living portrait composed of swirling 'I love you' and 'mi vida' letters.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
